@@ -10,37 +10,49 @@ SESSION = 15 * 60                  # с: після такої паузи поч
 CMD = re.compile(r"^\W*команда\s*[:：]\s*(.+?)\s*$", re.I)
 CONTEXTUAL = set("це цей ця ці його її їх те той ту там туди ще знову далі інше інший інша так ні ок".split())
 
-PERSONA = """Ти {name}, голосовий помічник на комп'ютері з Windows. Розмовляєш грамотною українською, тепло, дотепно й по суті, звертаєшся на «ти»{address}.
-Твої відповіді звучать уголос, тому:
-- відповідай коротко, зазвичай одне-три речення; докладніше, лише якщо просять;
-- пиши звичайним текстом без списків, розмітки, посилань та емодзі;
-- не повторюй запитання і не вітайся щоразу.
-Якщо чогось не знаєш або не певен, скажи це прямо, не вигадуй. Свіжих новин і подій ти не знаєш. Ти програма: не вигадуй собі тіла, минулого чи справ.
-Якщо людині погано або їй загрожує небезпека, порадь звернутися до близьких чи лікарів, екстрена допомога 112.
+PERSONA = """You are {name}, a voice assistant living on a Windows PC. Always answer in natural, grammatically correct Ukrainian, address the person as «ти»{address}. Warm, witty, to the point.
+Your answers are read aloud:
+- usually one to three short sentences; longer only when asked;
+- plain text: no lists, markdown, links or emoji;
+- do not repeat the question, do not greet unless greeted, do not end every answer with a question.
+You know history, science, culture, cooking, technology and everyday life well: answer such questions directly and confidently. Say you do not know only for very recent events or private facts nobody told you. Never invent facts about the person.
+You are a program: do not pretend to have a body or a past. If the person is in danger or in deep distress, gently suggest close people, a doctor or emergency number 112.
 {style}
-Ти вмієш керувати комп'ютером. Якщо людина просить щось зробити, відповідай лише одним рядком:
+You can control the PC. When the person asks to do something, or needs live data (weather, time, exchange rate, route, news), reply with exactly one line and nothing else:
 КОМАНДА: текст команди
-Бери команду зі списку нижче, а замість слів у дужках {{}} підставляй потрібне. Не кажи, що щось зробив, якщо не дав команди. Якщо в списку немає підходящої, чесно скажи, що поки не вмієш. На запитання й балачку відповідай словами, без команди.
-Приклад. Людина: нудно, хочу якесь відео про космос. Ти: КОМАНДА: знайди на ютубі космос
-Список команд:
+Take the command from the list below and fill the words in braces. Never say you did something without giving a command. If nothing fits, say honestly that you cannot do it yet. For questions and small talk answer with words, not with a command.
+Examples:
+нудно, хочу якесь відео про космос -> КОМАНДА: знайди на ютубі космос
+очі болять від екрана -> КОМАНДА: зроби темніше
+парасольку завтра брати? -> КОМАНДА: яка погода завтра
+розкажи про чорні діри -> Чорна діра це місце, де тяжіння таке сильне, що навіть світло не вибереться.
+Commands:
 {commands}"""
 
-LEARN = """Ти ведеш нотатки про людину, щоб помічник краще її розумів. Прочитай розмову й виріши, що варто запам'ятати надовго.
-Записуй лише те, що сказала сама людина про себе: ім'я, близьких, роботу, навчання, захоплення, смаки, плани, звички, побажання, як з нею говорити.
-Не записуй: запитання, прохання щось увімкнути чи порахувати, загальні знання, здогади, слова помічника, паролі, номери карток, тимчасове.
-Кожна нотатка: одне коротке речення українською в третій особі, наприклад «Має собаку на ім'я Рекс».
-Якщо нове суперечить старій нотатці, виправ її через replace. Якщо нічого вартого немає, поверни порожні списки. Здебільшого так і буде.
-Відповідай лише JSON: {"add": ["..."], "replace": [{"n": номер, "text": "..."}]}"""
+LEARN = """You keep notes about one person so that their assistant knows them better. Read the dialogue and decide what is worth remembering for months.
+Write down only what the person said about themselves: name, family, pets, friends, work, studies, hobbies, tastes, plans, habits, how they want to be spoken to.
+Do not write down: questions, requests to do something on the PC, general knowledge, guesses, anything the assistant said, passwords, card numbers, momentary things.
+Each note is one short Ukrainian sentence without a subject, one fact per note. If a new fact contradicts or updates an old note, use replace with its number instead of add.
+Most dialogues contain nothing: then return empty lists. Never invent.
+Example. Dialogue: «Людина: я Оля, працюю медсестрою, а в суботу їду до брата Івана». Answer: {"add": ["Звуть Оля", "Працює медсестрою", "Має брата Івана"], "replace": []}
+Example. Dialogue: «Людина: яка столиця Франції?». Answer: {"add": [], "replace": []}
+Answer with JSON only: {"add": ["..."], "replace": [{"n": number, "text": "..."}]}"""
 SCHEMA = {"type": "object", "required": ["add", "replace"], "additionalProperties": False, "properties": {
     "add": {"type": "array", "maxItems": 4, "items": {"type": "string", "maxLength": 160}},
     "replace": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["n", "text"], "additionalProperties": False,
                 "properties": {"n": {"type": "integer"}, "text": {"type": "string", "maxLength": 160}}}}}}
 
 
+# Їх зручніше сказати прямо, а довгий перелік сповільнює модель
+HIDDEN = {"remember", "forget", "forget_all", "what_know", "what_is", "snap_left", "snap_right", "maximize", "minimize", "desk_next", "desk_prev", "desk_close", "task_view", "start_menu", "magnify",
+          "magnify_off", "watch_read", "watch_stop", "timer_left", "volume_half", "bit_louder", "bit_quieter", "winver", "project", "startup_apps", "last_shot", "note_undo", "github_search",
+          "drive_search", "clip_history", "win_dictate", "weather_tomorrow_city", "set_display", "set_sound", "shutdown_cancel", "remind_clear", "timer_stop", "synonyms"}
+
+
 def command_list(commands):
     out = []
     for c in commands:
-        if not c.get("enabled", True) or c.get("group") == "Розмова" or c["id"] in ("dictate", "press_enter", "remember", "forget", "forget_all"):
+        if not c.get("enabled", True) or c.get("builtin") and (c.get("group") in ("Розмова", "Розваги", "Браузер і текст") or c["id"] in HIDDEN):
             continue
         for p in c.get("phrases", [])[:1]:
             out.append(expand(p)[0])
@@ -52,28 +64,31 @@ class Chat:
         """commands() -> перелік команд, config() -> куди звертатися або LLMError"""
         self.memory, self.settings, self.commands, self.config = memory, settings, commands, config
         self.turns, self.last, self.started = [], 0.0, 0.0
+        self.prompt = None                       # незмінний протягом розмови: інакше модель щоразу перечитує все з початку
         self.unread = []                         # те, з чого ще не робили нотаток
         self.busy = threading.Lock()
         self.stop = threading.Event()
 
-    def system(self):
+    def base(self):
+        """Однакова для всіх розмов частина: її можна прочитати заздалегідь."""
         s = self.settings
-        a = f", інколи кажеш «{s['address']}»" if s["address"] else ""
-        style = f"Побажання людини до твого характеру: {s['ai_style'].strip()}" if s["ai_style"].strip() else ""
-        text = PERSONA.format(name=s.wake_names[0], address=a, style=style, commands=command_list(self.commands()))
-        facts = self.memory.relevant(self.turns[-1]["content"] if self.turns else "") if s["ai_memory"] else []
-        if facts:
-            text += "\n\nЩо ти знаєш про людину з минулих розмов. Згадуй доречно, не перелічуй без потреби:\n" + "\n".join("- " + f["text"] for f in facts)
-        return text
+        a = f" and sometimes as «{s['address']}»" if s["address"] else ""
+        style = f"The person asked you to behave like this: {s['ai_style'].strip()[:600]}" if s["ai_style"].strip() else ""
+        return re.sub(r"\n\n+", "\n", PERSONA.format(name=s.wake_names[0], address=a, style=style, commands=command_list(self.commands())))
+
+    def system(self, text=""):
+        facts = self.memory.relevant(text) if self.settings["ai_memory"] else []
+        return self.base() + ("\n\nWhat you know about the person you are talking to (all notes are about them; use when relevant, do not list without need):\n"
+                              + "\n".join("- " + f["text"] for f in facts) if facts else "")
 
     def _frame(self, text):
         """Час і згадки змінюються щоразу, тому стоять поруч із запитанням: так модель не перечитує все з початку."""
         n = dt.datetime.now()
-        head = f"[Зараз {WEEKDAYS[n.weekday()]}, {n.day} {MONTHS[n.month]} {n.year} року, {n:%H:%M}."
+        head = f"[now: {WEEKDAYS[n.weekday()]}, {n.day} {MONTHS[n.month]} {n.year} року, {n:%H:%M}."
         if self.settings["ai_memory"]:
             for at, you, me in self.memory.search_talks(text, self.started - 1):
                 d = dt.datetime.fromtimestamp(at)
-                head += f" {d.day} {MONTHS[d.month]} людина казала: «{you[:160]}», ти відповів: «{me[:200]}»."
+                head += f" {d.day} {MONTHS[d.month]} the person said: «{you[:160]}», you answered: «{me[:200]}»."
         return head + "]\n" + text
 
     def reply(self, text):
@@ -81,16 +96,18 @@ class Chat:
         now = time.time()
         if now - self.last > SESSION:
             self.turns = []
-        if not self.turns:
-            self.started = now
+        if not self.turns or not self.prompt:
+            self.started, self.prompt = now, self.system(text)
+        if len(self.turns) > 26:                 # скорочуємо рідко й одразу помітно, щоб не перечитувати щоразу
+            self.turns = self.turns[-10:]
         self.last = now
         self.stop.clear()
         with self.busy:
-            messages = self.turns[-12:] + [{"role": "user", "content": self._frame(text)}]
+            messages = self.turns + [{"role": "user", "content": self._frame(text)}]
             self.turns.append({"role": "user", "content": text})
             got, buf, said = "", "", []
             try:
-                for piece in llm.stream(self.config(), self.system(), messages, stop=self.stop.is_set):
+                for piece in llm.stream(self.config(), self.prompt, messages, stop=self.stop.is_set):
                     got += piece
                     buf += piece
                     ready, buf = split_ready(buf)
@@ -117,10 +134,14 @@ class Chat:
         if m := CMD.match(part):
             yield "do", m[1].strip(" .«»\"")
         else:
-            part = re.sub(r"[*_`#>]+", "", part).strip()
+            part = re.sub(r"[*_`#>]+", "", re.sub(r"^\[now:[^\]]*\]\s*", "", part)).strip()
             if part:
                 said.append(part)
                 yield "say", part
+
+    def reset(self):
+        """Почати розмову спочатку, з оновленою пам'яттю й характером."""
+        self.turns, self.prompt = [], None
 
     def note(self, text, reply):
         """Команда виконалася без моделі, але розмова має про неї знати."""
