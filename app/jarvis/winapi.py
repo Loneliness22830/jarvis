@@ -413,6 +413,52 @@ class Hotkey:
         self.thread = None
 
 
+def bind_child(proc):
+    """Дочірній процес завершиться разом із нами, навіть якщо Jarvis закриють примусово. Повернене треба тримати."""
+    class Basic(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("flags", w.DWORD), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("e", w.DWORD),
+                    ("f", ctypes.c_size_t), ("g", w.DWORD), ("h", w.DWORD)]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6), ("m", ctypes.c_size_t * 4)]
+    kernel32.CreateJobObjectW.restype = w.HANDLE
+    kernel32.SetInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD)
+    kernel32.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
+    job = kernel32.CreateJobObjectW(None, None)
+    info = Extended()
+    info.basic.flags = 0x2000                    # KILL_ON_JOB_CLOSE
+    kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+    kernel32.AssignProcessToJobObject(job, w.HANDLE(int(proc._handle)))
+    return job
+
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("n", ctypes.c_uint32), ("p", ctypes.POINTER(ctypes.c_char))]
+
+
+def _dpapi(name, data):
+    _need()
+    src, out = _Blob(len(data), ctypes.cast(ctypes.create_string_buffer(data, len(data)), ctypes.POINTER(ctypes.c_char))), _Blob()
+    if not getattr(ctypes.windll.crypt32, name)(ctypes.byref(src), None, None, None, None, 1, ctypes.byref(out)):
+        raise OSError("Windows не змогла обробити ключ")
+    try:
+        return ctypes.string_at(out.p, out.n)
+    finally:
+        kernel32.LocalFree.argtypes = (ctypes.c_void_p,)
+        kernel32.LocalFree(ctypes.cast(out.p, ctypes.c_void_p))
+
+
+def protect(text):
+    """Шифрує так, що прочитати зможе лише цей обліковий запис Windows."""
+    import base64
+    return base64.b64encode(_dpapi("CryptProtectData", text.encode())).decode()
+
+
+def unprotect(data):
+    import base64
+    return _dpapi("CryptUnprotectData", base64.b64decode(data)).decode()
+
+
 def autostart(enable=None):
     """Без аргументу повертає стан."""
     if not WINDOWS:

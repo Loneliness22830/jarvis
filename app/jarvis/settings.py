@@ -4,6 +4,7 @@ DEFAULTS = {
     "wake": True, "wake_name": "Джарвіс", "hotkey": "ctrl+alt+j", "mic": "", "match": "normal",
     "voice_on": True, "voice": "ostap", "speed": 1.05, "volume": 0.9, "sounds": True, "overlay": True,
     "address": "сер", "city": "Київ", "repo": "", "auto_update": True, "skip_version": "", "tray_hint_shown": False, "voice_offer": True, "last_version": "",
+    "ai": "off", "ai_offer": True, "ai_size": "", "ai_device": "auto", "ai_model": {}, "ai_base": "", "ai_style": "", "ai_memory": True, "follow_up": True,
 }
 
 
