@@ -89,13 +89,13 @@ def test_stop_is_immediate(tmp_path):
 def test_learning_adds_updates_and_ignores_junk(tmp_path):
     answers = iter(['{"add": ["Звуть Максим", "Має кота Барсика", "Пароль від пошти 12345"], "replace": []}', '{"add": ["Звуть Максим"], "replace": [{"n": 2, "text": "Має кота Рижика"}, {"n": 99, "text": "х"}]}', "не json"])
     f, c, m = make(tmp_path, lambda b: next(answers))
-    c.unread = [("Мене звати Максим, маю кота Барсика", "Приємно!")]
+    c.unread = [(9e9, "Мене звати Максим, маю кота Барсика", "Приємно!")]
     assert c.study() == ["Звуть Максим", "Має кота Барсика"]
-    c.unread = [("Кота перейменували на Рижика", "Гаразд")]
+    c.unread = [(9e9, "Кота перейменували на Рижика", "Гаразд")]
     assert c.study() == ["Має кота Рижика"] and [x["text"] for x in m.facts] == ["Звуть Максим", "Має кота Рижика"]
-    c.unread = [("щось таке довге сказав", "ага")]
+    c.unread = [(9e9, "щось таке довге сказав", "ага")]
     assert c.study() == []
-    c.unread = [("ок", "ага")]; n = len(f.seen)
+    c.unread = [(9e9, "ок", "ага")]; n = len(f.seen)
     assert c.study() == [] and len(f.seen) == n                      # на дрібниці модель не турбуємо
     assert "Має кота Рижика" in c.system("привіт") and [x["text"] for x in Memory(m.path, m.talks_path).facts] == ["Звуть Максим", "Має кота Рижика"]
 
@@ -216,3 +216,62 @@ def test_memory_commands_and_lessons(jarvis):
 def test_when_talk_is_off_nothing_changes(jarvis):
     jarvis.settings.put(ai="off"); n = len(jarvis.fake.seen)
     assert "Не знаю такої команди" in jarvis.say_to("чому небо синє").text and len(jarvis.fake.seen) == n
+
+
+def test_notes_must_come_from_the_person():
+    assert chat.grounded("Вчиться на механіка", "я вчуся на механіка") and chat.grounded("Має 25 років", "мені двадцять п'ять")
+    assert not chat.grounded("Любить космос", "чому небо синє") and not chat.grounded("Зараз сьома година", "зараз котра година")
+
+
+def test_first_words_come_before_the_full_stop():
+    from jarvis.speech_text import split_ready
+    assert split_ready("Чорна діра це дуже щільний об'єкт, який навіть світло ", eager=True) == (["Чорна діра це дуже щільний об'єкт,"], " який навіть світло ")
+    assert split_ready("Так, це правда, але ", eager=True)[0] == [] and split_ready("Чорна діра це дуже щільний об'єкт, який ")[0] == []
+
+
+def test_talk_is_studied_after_restart_and_failures_do_not_lose_it(tmp_path):
+    script = ["Приємно!"]
+    f, c, m = make(tmp_path, lambda b: script[0])
+    list(c.reply("мене звати Максим і я люблю гори")); list(c.reply("мій пароль від пошти кіт дванадцять"))
+    assert len(c.unread) == 1                                       # паролі не йдуть ні в пам'ять, ні на перечитування
+    again = lambda: chat.Chat(Memory(m.path, m.talks_path), c.settings, c.commands, f.cfg)      # програму закрили й відкрили
+    c2 = again(); assert [u[1] for u in c2.unread] == ["мене звати Максим і я люблю гори"]
+    script[0] = (500, "ой")
+    with pytest.raises(llm.LLMError): c2.study()
+    assert len(c2.unread) == 1
+    script[0] = '{"add": ["Звуть Максим", "Любить гори"], "replace": []}'
+    assert c2.study() == ["Звуть Максим", "Любить гори"] and not c2.unread and not again().unread
+
+
+def test_wipe_during_learning_wins(tmp_path):
+    box = []
+
+    def answer(b):
+        box[0].memory.forget_everything(); box[0].unread = []       # людина каже «забудь усе», поки модель перечитує розмову
+        return '{"add": ["Любить гори"], "replace": []}'
+    _, c, m = make(tmp_path, answer); box.append(c)
+    c.unread = [(time.time(), "я дуже люблю гори", "Гарно!")]
+    assert c.study() == [] and not m.facts and not c.unread
+
+
+def test_changing_a_fact_does_not_leave_a_twin(tmp_path):
+    m = Memory(tmp_path / "m.json", tmp_path / "t.jsonl"); a, b = m.add("Має кота Барсика"), m.add("Має кота Рижика і пса")
+    assert m.change(a["id"], "Має кота Рижика і пса.") and len(m.facts) == 1 and not m.change(a["id"], "Пароль 1234")
+
+
+def test_long_talk_picks_up_new_facts(tmp_path):
+    f, c, m = make(tmp_path, lambda b: "Так.")
+    for i in range(13): list(c.reply(f"репліка {i}"))
+    m.add("Має кота Барсика"); list(c.reply("ще одна"))
+    assert len(c.turns) <= 28; list(c.reply("і ще"))
+    assert "Барсика" in f.seen[-1][2]["messages"][0]["content"] and f.seen[-1][2]["messages"][1]["role"] == "user"
+
+
+def test_it_learns_by_itself_when_idle(jarvis, monkeypatch):
+    jarvis.script["answer"] = "Приємно познайомитися!"
+    assert jarvis.state == "loading"                                # розпізнавання ще не готове: навчанню це не заважає
+    jarvis.say_to("мене звати Максим і я маю кота Барсика")
+    jarvis.script["answer"] = '{"add": ["Має кота Барсика"], "replace": []}'
+    jarvis.mind.quiet_until = 0; jarvis.mind.chat.last -= 60; end = time.time() + 8
+    while time.time() < end and not jarvis.mind.memory.facts: time.sleep(.05)
+    assert [d for k, d in jarvis.events if k == "learned"] == [["Має кота Барсика"]]

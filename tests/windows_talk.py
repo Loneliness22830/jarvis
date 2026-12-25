@@ -21,6 +21,8 @@ class Quiet:                                      # тут немає ні мі�
 speech.Speaker, speech.play_tone = Quiet, lambda *a, **k: None
 opened = []
 winapi.shell_open = lambda *a, **k: opened.append(a)
+bright = []
+winapi.brightness = lambda value=None, delta=0: bright.append(value or delta)       # у віртуальної машини немає яскравості
 from jarvis.assistant import Assistant
 
 t = time.time(); stages = {}
@@ -63,6 +65,13 @@ pid = a.mind.server.proc.pid; a.shutdown(); time.sleep(1)
 assert str(pid) not in subprocess.run(["tasklist", "/fi", f"pid eq {pid}"], capture_output=True, text=True).stdout, "модель лишилася працювати"
 print("== після перезапуску програми")
 a = start(); t = time.time(); r = ask(a, "Як звати мого кота?"); assert "арсик" in r.text, r.text
-ask(a, "Що я вивчаю?"); ask(a, "Що ти про мене знаєш"); a.shutdown()
+assert "еханік" in ask(a, "Що я вивчаю?").text; ask(a, "Що ти про мене знаєш")
+for q in ("Порадь, що приготувати на вечерю з картоплі й яєць", "А якщо яєць немає?", "Яка столиця Австралії?", "Поясни простими словами, що таке інфляція", "Дай мені пораду, як краще вивчити англійську", "Завтра їду на море, парасольку брати?", "Скільки буде сімнадцять на двадцять три", "Дякую, ти молодець"):
+    ask(a, q)
+# програму закрили одразу після розмови: нове має дочекатися наступного запуску
+ask(a, "До речі, влітку я збираюся в похід на Говерлу"); a.shutdown(); time.sleep(1)
+a = start(); assert any("Говерл" in u[1] for u in a.mind.chat.unread); a.mind.wake(); t = time.time()
+while a.mind.chat.unread and time.time() - t < 160: time.sleep(1)
+print("пам'ять наприкінці:", [f["text"] for f in a.mind.memory.facts]); a.shutdown()
 print("УСЕ ГАРАЗД")
 os._exit(0)

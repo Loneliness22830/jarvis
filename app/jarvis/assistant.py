@@ -24,14 +24,14 @@ class Assistant:
         self.apps = Apps()
         self.vars = {}
         self.brain = Brain(self, self.store, self.settings)
-        self.mind = self.brain.mind = Mind(self.settings, self.store, emit, lambda: self.state in ("idle", "no_model") and not self.jobs.qsize())
         self.thinking = self.follow = False
+        self.jobs, self.state = queue.Queue(), "loading"
+        self.mind = self.brain.mind = Mind(self.settings, self.store, emit, lambda: self.state not in ("busy", "speaking", "listen", "capture") and not self.thinking and not self.jobs.qsize())
         self.speaker = speech.Speaker()
         self.engine = None
         self.recognizer = None
         self.mic = eng.Microphone(self._audio, lambda msg: self.emit("mic", msg))
         self.hotkey = Hotkey(self.activate)
-        self.jobs = queue.Queue()
         self.lock = threading.Lock()
         self.talking = 0
         self.listen_next = False

@@ -588,8 +588,7 @@ def _memory_do(ctx, p):
         ctx.emit("memory", None)
         return "Забув: " + "; ".join(f["text"] for f in hits) + "."
     if do == "wipe":
-        m.forget_everything()
-        ctx.mind.chat.reset(); ctx.mind.chat.unread = []
+        ctx.mind.forget()
         ctx.emit("memory", None)
         return "Усе забув. Починаємо з чистого аркуша."
     if do == "fresh":

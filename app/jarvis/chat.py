@@ -2,7 +2,7 @@
 import datetime as dt, logging, re, threading, time
 from . import llm
 from .matcher import expand
-from .memory import stems
+from .memory import SECRET, stems
 from .speech_text import split_ready
 from .uktext import MONTHS, WEEKDAYS, clean, words_to_digits
 
@@ -66,7 +66,8 @@ class Chat:
         self.memory, self.settings, self.commands, self.config = memory, settings, commands, config
         self.turns, self.last, self.started = [], 0.0, 0.0
         self.prompt = None                       # незмінний протягом розмови: інакше модель щоразу перечитує все з початку
-        self.unread = []                         # те, з чого ще не робили нотаток
+        self.unread = memory.unread()            # те, з чого ще не робили нотаток: (час, людина, помічник)
+        self.tries = 0
         self.busy = threading.Lock()
         self.stop = threading.Event()
 
@@ -120,9 +121,9 @@ class Chat:
                 got = re.sub(r"\s+\n", "\n", got).strip()
                 if got:
                     self.turns.append({"role": "assistant", "content": got})
-                    self.unread.append((text, got))
-                    if self.settings["ai_memory"]:
+                    if self.settings["ai_memory"] and not SECRET.search(text):
                         self.memory.log_talk(text, got)
+                        self.unread.append((time.time(), text, got))
                 else:
                     self.turns.pop()
                 self.last = time.time()
@@ -156,31 +157,52 @@ class Chat:
 
     def study(self):
         """Перечитує нове з розмови і оновлює нотатки. -> список нових записів"""
-        batch, self.unread = self.unread[:12], self.unread[12:]
-        if not any(len(clean(you).split()) >= 3 for you, _ in batch):
-            return []
-        facts = self.memory.relevant(" ".join(you for you, _ in batch), 30)
+        source = self.unread                     # «забудь усе» підміняє список: тоді прочитане вже не потрібне
+        batch = source[:12]
+        heard = " ".join(you for _, you, _ in batch)
+        if not any(len(clean(you).split()) >= 3 for _, you, _ in batch):
+            return self._read(source, batch)
+        facts = self.memory.relevant(heard, 30)
         text = "Старі нотатки:\n" + ("\n".join(f"{i}. {f['text']}" for i, f in enumerate(facts, 1)) or "немає") + "\n\nРозмова:\n" + \
-            "\n".join(f"Людина: {you}\nПомічник: {me[:240]}" for you, me in batch)
-        with self.busy:
-            self.stop.clear()
-            raw = llm.ask(self.config(), LEARN, text, max_tokens=400, temperature=.1, schema=SCHEMA, stop=self.stop.is_set)
-        if self.stop.is_set():                   # людина заговорила: повернемося до нотаток пізніше
-            self.unread = batch + self.unread
+            "\n".join(f"Людина: {you}\nПомічник: {me[:240]}" for _, you, me in batch)
+        try:
+            with self.busy:
+                self.stop.clear()
+                raw = llm.ask(self.config(), LEARN, text, max_tokens=400, temperature=.1, schema=SCHEMA, stop=self.stop.is_set)
+        except llm.LLMError:
+            self.tries += 1
+            if self.tries >= 3:                  # не застрягаємо назавжди на тому самому
+                self._read(source, batch)
+            raise
+        if self.stop.is_set() or self.unread is not source:      # людина заговорила: повернемося до нотаток пізніше
             return []
-        return self.apply(llm.extract_json(raw), facts, " ".join(you for you, _ in batch))
+        new = self.apply(llm.extract_json(raw), facts, heard)
+        self._read(source, batch)
+        return new
+
+    def _read(self, source, batch):
+        del source[:len(batch)]
+        self.tries = 0
+        if self.unread is source and batch:
+            self.memory.mark_studied(batch[-1][0])
+        return []
 
     def apply(self, d, facts, heard):
         new = []
         for r in d.get("replace") or []:
             n, t = r.get("n") if isinstance(r, dict) else None, str(r.get("text", "")).strip() if isinstance(r, dict) else ""
-            if isinstance(n, int) and 1 <= n <= len(facts) and len(t) > 3 and t != facts[n - 1]["text"]:
-                self.memory.change(facts[n - 1]["id"], t); new.append(t)
+            if isinstance(n, int) and 1 <= n <= len(facts) and t != facts[n - 1]["text"] and grounded(t, heard) and self.memory.change(facts[n - 1]["id"], t):
+                new.append(t)
         for t in (d.get("add") or [])[:4]:
-            # модель інколи записує власні слова: лишаємо тільки те, що справді звучало від людини
-            if isinstance(t, str) and stems(t) & stems(heard) and (f := self.memory.add(t, "з розмови")):
+            if isinstance(t, str) and grounded(t, heard) and (f := self.memory.add(t, "з розмови")):
                 new.append(f["text"])
         return new
+
+
+def grounded(note, heard):
+    """Модель інколи записує власні слова чи здогади: лишаємо тільки те, що справді звучало від людини."""
+    numbers = lambda t: set(re.findall(r"\d+", words_to_digits(clean(t))))
+    return bool(stems(note) & stems(heard) or numbers(note) & numbers(heard)) and not re.match(r"(зараз|щойно|сьогодні|запитав|питав|просив|хоче знати)\b", note.strip(), re.I)
 
 
 def can_learn_phrase(said, command):

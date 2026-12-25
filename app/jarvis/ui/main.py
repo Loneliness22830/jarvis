@@ -324,7 +324,7 @@ class MemoryPage(QWidget):
         self.input = QLineEdit(); self.input.setPlaceholderText("Додай сам, наприклад: Люблю каву без цукру"); self.input.returnPressed.connect(self._add)
         l.addWidget(row(self.input, button("Запам'ятати", self._add)))
         self.b_del = button("Забути вибране", self._delete); self.count = label("", "muted")
-        l.addWidget(row(self.b_del, self.count, None, button("Забути все", self._wipe)))
+        l.addWidget(row(self.b_del, None, self.count, button("Стерти розмови", self._wipe_talks), button("Забути все", self._wipe)))
         self.refresh()
 
     def showEvent(self, e): self.refresh()
@@ -363,7 +363,11 @@ class MemoryPage(QWidget):
 
     def _wipe(self):
         if QMessageBox.question(self, "Забути все", "Стерти все, що я про тебе знаю, вивчені формулювання та минулі розмови? Повернути їх не можна.") == QMessageBox.Yes:
-            self.a.mind.memory.forget_everything(); self.a.mind.chat.reset(); self.a.mind.chat.unread = []; self.refresh()
+            self.a.mind.forget(); self.refresh()
+
+    def _wipe_talks(self):
+        if QMessageBox.question(self, "Стерти розмови", "Стерти всі минулі розмови? Те, що записано вище, залишиться.") == QMessageBox.Yes:
+            self.a.mind.forget(talks_only=True); self.refresh()
 
 
 AI_KINDS = [("off", "Вимкнено, лише команди"), ("local", "На цьому комп'ютері: безкоштовно і приватно"), ("claude", "Claude через інтернет: значно розумніший, платний"),

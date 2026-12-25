@@ -138,10 +138,10 @@ class Mind:
         while self.alive:
             time.sleep(3)
             try:
-                if self.ready() and self.idle() and time.time() > self.quiet_until and self.chat.due():
+                if self.ready() and (self.kind != "local" or self.server) and self.idle() and time.time() > self.quiet_until and self.chat.due():
                     self.learn_now()
                 with self.lock:
-                    if self.server and time.time() - self.used > localai.IDLE and not self.chat.unread:
+                    if self.server and time.time() - self.used > localai.IDLE and not (self.chat.unread and self.chat.due()):
                         self.server.stop(); self.server = None
             except llm.LLMError as e:
                 log.info("study: %s", e)
@@ -149,6 +149,15 @@ class Mind:
             except Exception:
                 log.exception("mind")
                 self.quiet_until = time.time() + 300
+
+    def forget(self, talks_only=False):
+        self.interrupt_study()
+        if talks_only:
+            self.memory.forget_talks()
+        else:
+            self.memory.forget_everything()
+        self.chat.unread = []                    # саме новий список: навчання, що вже триває, побачить підміну
+        self.chat.reset()
 
     def learn_now(self):
         self.studying = True
