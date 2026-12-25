@@ -40,10 +40,10 @@ class Overlay(QWidget):
         p.drawPolygon(QPolygonF([QPointF(1, 1), QPointF(w - c, 1), QPointF(w, 1 + c), QPointF(w, h), QPointF(1 + c, h), QPointF(1, h - c)]))
         p.setPen(Qt.NoPen); p.setBrush(QColor(theme.EMBER)); p.drawRect(QRectF(1, 1, 46, 2))
 
-    def present(self, state, top="", main="", ask=False, hide_after=0):
+    def present(self, state, top="", main="", ask=False, hide_after=0, tail=False):
         self.orb.set_state(state)
         self.top.setText(top); self.top.setVisible(bool(top))
-        self.main.setText(main if len(main) < 260 else main[:257] + "…"); self.main.setVisible(bool(main))
+        self.main.setText(main if len(main) < 260 else "…" + main[-250:].partition(" ")[2] if tail else main[:257] + "…"); self.main.setVisible(bool(main))
         self.buttons.setVisible(ask)
         self.setMinimumWidth(300)
         self.layout().activate()

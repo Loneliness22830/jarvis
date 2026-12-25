@@ -1,12 +1,13 @@
 import logging, threading, time
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QPlainTextEdit, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QScrollArea, QSlider, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 from .. import engine, llm, localai, models, paths, updater, winapi
 from ..actions import REGISTRY
 from ..speech import VOICES
 from ..uktext import MONTHS, WEEKDAYS
+from . import theme
 from .editor import CommandEditor
 from .hud import Deck, Panel, SystemPanel
 from .orb import Orb
@@ -148,6 +149,12 @@ class Home(QWidget):
             self.live = self.add(text, False)
         else:
             self.live.setText(text)
+
+    def settle(self, text, ok):
+        t, self.live = self.live, None
+        t.setText(text or t.text())
+        if not ok:
+            t.setObjectName("bad"); t.style().unpolish(t); t.style().polish(t)
 
     def whisper(self, text):
         self.add(text, False).setObjectName("muted")
@@ -337,6 +344,9 @@ class MemoryPage(QWidget):
             for i in reversed(items):
                 it = QTreeWidgetItem(g, [text(i), src(i), time.strftime("%d.%m.%Y", time.localtime(i["at"]))]); it.setData(0, Qt.UserRole, i["id"])
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | (Qt.ItemIsEditable if items is m.facts else Qt.NoItemFlags)); it.setToolTip(0, "Двічі клацни, щоб виправити" if items is m.facts else "")
+            if not items:
+                hint = "Поки порожньо. Розкажи щось про себе в розмові або додай сам нижче." if items is m.facts else "Скажи, наприклад: «коли я кажу тиша в залі, роби вимкни звук»."
+                it = QTreeWidgetItem(g, [hint]); it.setFlags(Qt.ItemIsEnabled); it.setFirstColumnSpanned(True); it.setForeground(0, QColor(theme.MUTED))
         self.tree.blockSignals(False)
         self.count.setText(f"Збережених реплік: {len(m.talks)}")
         self._sel()
@@ -463,7 +473,7 @@ class TalkPanel(Panel):
             self.model.setText(s["ai_model"].get(k) or v["model"]); self.link.setVisible(bool(v["keys"])); self.base.setVisible(k == "other"); self.base_label.setVisible(k == "other")
 
     def progress(self, stage, d, t):
-        text = {"engine": "Готую рушій", "model": f"Завантажено {d / 1e9:.2f} з {t / 1e9:.1f} ГБ", "check": "Перевіряю файл", "tune": "Підбираю найшвидший режим, це до хвилини"}[stage]
+        text = {"engine": "Готую рушій", "model": f"Завантажено {d / 1e9:.2f} з {t / 1e9:.1f} ГБ".replace(".", ","), "check": "Перевіряю файл", "tune": "Підбираю найшвидший режим, це до хвилини"}[stage]
         self.bar.setValue(int(d / t * 1000) if t else 0); self.status.setText(text + ".")
 
 

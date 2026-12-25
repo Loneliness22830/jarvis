@@ -121,22 +121,23 @@ def main(argv=None):
         elif kind == "partial":
             win.home.stream(data)
             if show:
-                overlay.present("speaking" if assistant.settings["voice_on"] else "busy", heard[0], data)
+                overlay.present("speaking" if assistant.settings["voice_on"] else "busy", heard[0], data, tail=True)
         elif kind == "learned":
             win.home.whisper("Запам'ятав: " + "; ".join(data) + ".")
             win.memory.refresh()
         elif kind == "memory":
             win.memory.refresh()
         elif kind == "reply":
-            if win.home.live:                    # розмова вже на екрані, лишилося позначити помилку
-                win.home.live.setText(data.text or win.home.live.text()); win.home.live = None
+            told = bool(win.home.live)
+            if told:                    # розмова вже на екрані, лишилося позначити помилку
+                win.home.settle(data.text, data.ok)
             elif data.text:
                 win.home.add(data.text, False, data.ok)
             if data.title:
                 win.home.last = data.title
             win.home.ask.setVisible(data.ask)
             if show:
-                overlay.present("speaking" if data.voice or assistant.talking else "idle", heard[0], data.text or data.title, data.ask, 0 if data.ask else 3500 + 45 * len(data.text))
+                overlay.present("speaking" if data.voice or assistant.talking else "idle", heard[0], data.text or data.title, data.ask, 0 if data.ask else 3500 + 45 * len(data.text), told)
         elif kind == "notify":
             win.home.add(data, False)
             overlay.present("speaking", "Нагадування", data, hide_after=12000)
