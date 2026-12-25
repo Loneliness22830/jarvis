@@ -66,6 +66,66 @@ def test_apps_are_found_by_ear(tmp_path):
     for said in ("рецепт борщу", "ютуб", "холодильник"): assert a.find_app(said) is None, said
 
 
+def test_lists_and_notes(tmp_path, monkeypatch):
+    from jarvis import paths
+    monkeypatch.setattr(paths, "documents", lambda: tmp_path)
+    c = Ctx(tmp_path)
+    assert actions._list_read(c, {"list": "Покупки"}) == "Список порожній."
+    actions._list_add(c, {"list": "Покупки", "text": "молоко і хліб та сир"})
+    assert actions._list_read(c, {"list": "Покупки"}) == "Покупки: молоко, хліб, сир."
+    actions._list_clear(c, {"list": "Покупки"})
+    assert not actions.list_file("Покупки").exists()
+    actions._note(c, {"text": "перша"}); actions._note(c, {"text": "друга"})
+    assert actions._note_undo(c, {}) == "Видалив: Друга."
+    assert actions._notes_read(c, {"count": "3"}) == "Перша."
+
+
+def test_open_last_never_runs_programs(tmp_path, monkeypatch):
+    from jarvis import paths
+    opened = []
+    monkeypatch.setattr(paths, "downloads", lambda: tmp_path); monkeypatch.setattr(winapi, "shell_open", lambda *a: opened.append(a))
+    import os
+    (tmp_path / "фото.png").write_text("x"); os.utime(tmp_path / "фото.png", (1, 1))
+    (tmp_path / "setup.exe").write_text("x")
+    actions._open_last(None, {"where": "downloads"})
+    assert opened[-1][0] == "explorer.exe" and "/select" in opened[-1][1]
+    (tmp_path / "setup.exe").unlink(); actions._open_last(None, {"where": "downloads"})
+    assert opened[-1][0].endswith("фото.png")
+
+
+def test_new_folder_name_is_safe(tmp_path, monkeypatch):
+    from jarvis import paths
+    monkeypatch.setattr(paths, "desktop", lambda: tmp_path)
+    actions._folder(None, {"name": r"..\..\звіти/2026"})
+    assert [f.name for f in tmp_path.iterdir()] == ["Звіти2026"]
+
+
+def test_alarm_dates_and_choice(tmp_path):
+    c = Ctx(tmp_path)
+    assert "07:00" in actions._alarm(c, {"when": "сьому ранку"}) and "06:30" in actions._alarm(c, {"when": "6:30"})
+    assert all(i["at"] > time.time() for i in c.scheduler.items)
+    assert "1 січня" in actions._days_until(c, {"day": "нового року"}) or "сьогодні" in actions._days_until(c, {"day": "нового року"})
+    assert any(x in actions._choose(c, {"options": "чай чи кава"}) for x in ("чай", "кава"))
+    with pytest.raises(actions.Fail): actions._choose(c, {"options": "чай"})
+
+
+def test_every_command_uses_known_actions_and_slots():
+    import re
+    from jarvis.store import CommandStore
+    cmds = CommandStore().all()
+    assert len(cmds) >= 200
+    known = {"звертання", "моє місто", "час", "дата", "день", "рік", "назва", "гучність", "тривалість", "результат", "файл"}
+    for c in cmds:
+        slots = set(re.findall(r"\{([^{}]+)\}", " ".join(c["phrases"])))
+        for a in c["actions"]:
+            assert a["type"] in actions.REGISTRY, c["id"]
+            fields = {f["name"] for f in actions.REGISTRY[a["type"]]["fields"]}
+            assert set(a) - {"type"} <= fields, (c["id"], a)
+            used = set(re.findall(r"\{([^{}]+)\}", " ".join(map(str, a.values()))))
+            assert used <= slots | known, (c["id"], used)
+            if a["type"] == "keys": winapi.parse_keys(a["keys"])
+
+
 def test_voice_text_cannot_inject_into_shell_or_url():
     assert actions.fill("echo {x}", {"x": 'a" & del * | %PATH%'}, "shell") == "echo a  del   PATH"
     assert actions.fill("https://g.com/?q={x}", {"x": "борщ & сало"}, "url").endswith("%26+%D1%81%D0%B0%D0%BB%D0%BE")
@@ -86,3 +146,5 @@ def test_weather_and_currency_text(monkeypatch):
     assert services.weather("у Львові") == "Львів: зараз -2°, відчувається як -7°, невеликий сніг. Сьогодні від -5° до 0°. Імовірність опадів 80%."
     assert services.weather("Львів", 1) == "Львів, завтра: хмарно, від -4° до 1°."
     assert services.currency("долара") == "Долар за курсом НБУ: 41.85 грн."
+    assert services.currency("сто доларів") == "100 USD за курсом НБУ це 4185.12 грн."
+    assert actions.fill("https://x.ua/q-{q}/", {"q": "дитячий ліжко"}, "url").endswith("%B9%20%D0%BB%D1%96%D0%B6%D0%BA%D0%BE/")

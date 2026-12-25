@@ -193,7 +193,7 @@ class Matcher:
         top = max(hits, key=lambda h: h[0])
         # «знайди на розетці …», почуте як «знайди на розиці …», ближче до Розетки, ніж до загального «знайди …»
         for h in sorted(hits, key=lambda h: -h[2].weight):
-            if h[2].slots and top[2].slots and h[2].weight >= top[2].weight + 5 and h[0] >= top[0] - 22 \
+            if h[2].slots and top[2].slots and h[2].weight >= top[2].weight + 5 and h[0] >= top[0] - 14 \
                     and h[2].words[:len(top[2].words)] == top[2].words:
                 top = h
                 break
@@ -204,6 +204,8 @@ class Matcher:
         hit = self.best(text)
         if not hit or hit[2] < 90:
             return None
+        if hit[0].get("quick"):                  # продовження можливе, але рідкісне: «котра година … в Токіо»
+            return hit[0], hit[1]
         said = fold(normalize(text))
         for cmd, pats in self.items:
             for p in pats:

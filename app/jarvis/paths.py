@@ -69,3 +69,24 @@ def pictures():
         if ctypes.windll.shell32.SHGetFolderPathW(None, 39, None, 0, buf) == 0 and buf.value:
             return Path(buf.value)
     return Path.home() / "Pictures"
+
+
+def desktop():
+    if WINDOWS:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 16, None, 0, buf) == 0 and buf.value:
+            return Path(buf.value)
+    return Path.home() / "Desktop"
+
+
+def downloads():
+    """Папку завантажень могли перенести на інший диск, тому питаємо Windows."""
+    if WINDOWS:
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+                return Path(os.path.expandvars(winreg.QueryValueEx(k, "{374DE290-123F-4565-9164-39C4925E467B}")[0]))
+        except OSError:
+            pass
+    return Path.home() / "Downloads"

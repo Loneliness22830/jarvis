@@ -299,6 +299,24 @@ def memory():
     return m.load, round(m.x0 / 2 ** 30)
 
 
+def uptime():
+    """-> секунд від увімкнення"""
+    _need()
+    kernel32.GetTickCount64.restype = ctypes.c_uint64
+    return kernel32.GetTickCount64() // 1000
+
+
+def theme(dark):
+    """Темна або світла тема Windows; відкриті програми дізнаються про зміну одразу."""
+    _need()
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", 0, winreg.KEY_SET_VALUE) as k:
+        for name in ("AppsUseLightTheme", "SystemUsesLightTheme"):
+            winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, 0 if dark else 1)
+    text, out = ctypes.create_unicode_buffer("ImmersiveColorSet"), ULONG_PTR()
+    user32.SendMessageTimeoutW(w.HWND(0xFFFF), 0x001A, 0, ctypes.cast(text, ctypes.c_void_p).value, 2, 300, ctypes.byref(out))
+
+
 _cpu_last = [0, 0]
 
 

@@ -5,14 +5,19 @@ from jarvis.store import CommandStore
 STORE = CommandStore()
 M = Matcher(STORE.all())
 SAMPLE = {"програма": "телеграм", "запит": "рецепт борщу", "текст": "купити молоко", "число": "35", "час": "десять хвилин", "місто": "львові",
-          "валюта": "долара", "вираз": "два плюс два"}
+          "валюта": "долара", "вираз": "два плюс два", "слово": "громада", "назва": "звіт",
+          "місце": "аптека", "дата": "нового року", "сума": "сто доларів", "варіанти": "чай чи кава"}
+
+
+OWN = {"google": {"запит": "нові навушники"}}      # «знайди рецепт …» тепер окрема команда
 
 
 def all_phrases():
     for c in STORE.all():
+        sample = {**SAMPLE, **OWN.get(c["id"], {})}
         for p in c["phrases"]:
             for e in expand(p):
-                for k, v in SAMPLE.items():
+                for k, v in sample.items():
                     e = e.replace("{%s}" % k, v)
                 yield c["id"], e
 
