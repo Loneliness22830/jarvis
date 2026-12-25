@@ -182,7 +182,8 @@ class Speaker:
             try:
                 if self.enabled and text and not self.stop_flag.is_set():
                     self.on_state(True)
-                    self._play(sentences(speakable(text)))
+                    parts = [text] if isinstance(text, str) else text      # відповідь моделі надходить реченнями
+                    self._play(s for part in parts for s in sentences(speakable(part)))
             except Exception:
                 log.exception("tts")
             finally:
@@ -205,6 +206,8 @@ class Speaker:
                 ready.put(None)
         threading.Thread(target=produce, daemon=True).start()
         first = ready.get()
+        while first is not None and not len(first[0]):
+            first = ready.get()
         if first is None:
             return
         with OUTPUT.open(first[1], self.device) as stream:

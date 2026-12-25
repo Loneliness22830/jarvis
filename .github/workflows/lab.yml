@@ -1,4 +1,4 @@
-name: Випробування моделей для розмови
+name: Випробування розмови
 
 # Запускається вручну або з гілки lab. Нічого не випускає.
 on:
@@ -10,22 +10,19 @@ permissions:
   contents: read
 
 jobs:
-  bench:
+  talk:
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {repo: google/gemma-4-E2B-it-qat-q4_0-gguf, file: ""}
-          - {repo: google/gemma-4-E4B-it-qat-q4_0-gguf, file: ""}
-          - {repo: google/gemma-4-12B-it-qat-q4_0-gguf, file: ""}
+        size: [medium, small]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install -q rapidfuzz numpy
-      - name: Випробування
+      - run: pip install -q rapidfuzz numpy sounddevice
+      - name: Уся розмова зі справжньою моделлю
         env:
           PYTHONUTF8: "1"
-        run: python tests/bench_ai.py "${{ matrix.repo }}" "${{ matrix.file }}"
+        run: python tests/windows_talk.py ${{ matrix.size }}

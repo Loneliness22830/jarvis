@@ -45,10 +45,13 @@ class Memory:
             return fact
 
     def change(self, fid, text):
+        text = text.strip(" .\n")[:200]
         with self.lock:
+            same = [f["id"] for f in self.facts if f["id"] != fid and fuzz.ratio(fold(clean(f["text"])), fold(clean(text))) >= 90]
             for f in self.facts:
-                if f["id"] == fid and not SECRET.search(text):
-                    f.update(text=text.strip()[:200], at=time.time())
+                if f["id"] == fid and text and not SECRET.search(text):
+                    f.update(text=text, at=time.time())
+            self.facts = [f for f in self.facts if f["id"] not in same]
             self._save()
 
     def remove(self, *ids):

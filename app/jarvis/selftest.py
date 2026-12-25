@@ -63,6 +63,19 @@ def run(report):
         extra = f"Windows {_s.getwindowsversion().build}, увімкнено {winapi.uptime() // 60} хв, процесор {winapi.cpu()}%, стіл {_p.desktop()}, завантаження {_p.downloads()}"
         return f"{extra}, вікон {len(winapi.windows())}, пам'ять {winapi.memory()}, батарея {winapi.battery()}, клавіша {err or 'ok'}"
 
+    def talk():
+        import subprocess, tempfile
+        from pathlib import Path
+        from . import winapi
+        from .memory import Memory
+        d = Path(tempfile.mkdtemp())
+        m = Memory(d / "m.json", d / "t.jsonl"); m.add("Любить каву"); assert m.find("про каву")
+        if winapi.WINDOWS:
+            assert winapi.unprotect(winapi.protect("ключ-123")) == "ключ-123"
+            p = subprocess.Popen(["cmd", "/c", "ping -n 30 127.0.0.1 >nul"], creationflags=0x08000000)
+            job = winapi.bind_child(p); winapi.kernel32.CloseHandle(job); p.wait(10)      # дочірній процес не переживає нас
+        return "пам'ять, шифрування ключів, запуск моделі"
+
     def window():
         from PySide6.QtWidgets import QApplication
         from .assistant import Assistant
@@ -71,13 +84,13 @@ def run(report):
         from .ui.main import MainWindow
         app = QApplication.instance() or QApplication(sys.argv[:1]); app.setStyle("Fusion"); theme.load_fonts(); app.setStyleSheet(theme.qss())
         a = Assistant(lambda *x: None); w = MainWindow(a, app.windowIcon(), lambda: None); w.show()
-        for i in range(4):
+        for i in range(5):
             w.go(i); app.processEvents()
         CommandEditor(w, a, a.store.get("work_mode")).show(); app.processEvents()
         return app.platformName()
 
     out.write(f"Jarvis {paths.build_info()[0]}  {sys.version}\nпрограма: {paths.ROOT}\nдані: {paths.LOCAL}\n")
-    for n, f in (("команди", commands), ("голос", voice), ("виявлення мовлення", vad), ("розпізнавання", hearing), ("звук", audio), ("https", https), ("windows", windows_api), ("вікно", window)):
+    for n, f in (("команди", commands), ("голос", voice), ("виявлення мовлення", vad), ("розпізнавання", hearing), ("звук", audio), ("https", https), ("windows", windows_api), ("розмова", talk), ("вікно", window)):
         check(n, f)
     out.write("УСЕ ГАРАЗД\n" if not bad else f"ПОМИЛКИ: {', '.join(bad)}\n"); out.close()
     sys.stdout and sys.stdout.flush()

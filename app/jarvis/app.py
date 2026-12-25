@@ -118,14 +118,25 @@ def main(argv=None):
             heard[0] = data; win.home.add(data, True); win.home.ask.hide()
             if show:
                 overlay.present("busy", data)
+        elif kind == "partial":
+            win.home.stream(data)
+            if show:
+                overlay.present("speaking" if assistant.settings["voice_on"] else "busy", heard[0], data)
+        elif kind == "learned":
+            win.home.whisper("Запам'ятав: " + "; ".join(data) + ".")
+            win.memory.refresh()
+        elif kind == "memory":
+            win.memory.refresh()
         elif kind == "reply":
-            if data.text:
+            if win.home.live:                    # розмова вже на екрані, лишилося позначити помилку
+                win.home.live.setText(data.text or win.home.live.text()); win.home.live = None
+            elif data.text:
                 win.home.add(data.text, False, data.ok)
             if data.title:
                 win.home.last = data.title
             win.home.ask.setVisible(data.ask)
             if show:
-                overlay.present("speaking" if data.voice else "idle", heard[0], data.text or data.title, data.ask, 0 if data.ask else 3500 + 45 * len(data.text))
+                overlay.present("speaking" if data.voice or assistant.talking else "idle", heard[0], data.text or data.title, data.ask, 0 if data.ask else 3500 + 45 * len(data.text))
         elif kind == "notify":
             win.home.add(data, False)
             overlay.present("speaking", "Нагадування", data, hide_after=12000)
@@ -147,7 +158,7 @@ def main(argv=None):
                 w.blockSignals(True); w.setChecked(assistant.settings["wake"]); w.blockSignals(False)
             win.home.set_state(assistant.state)
         elif kind == "control":
-            {"show": win.front, "commands": lambda: (win.go(1), win.front()), "update": lambda: (win.go(3), win.front(), win.updates.check()),
+            {"show": win.front, "commands": lambda: (win.go(1), win.front()), "update": lambda: (win.go(4), win.front(), win.updates.check()),
              "quit": lambda: QTimer.singleShot(1600, quit_)}.get(data, lambda: None)()
     bus.event.connect(on_event); bus.call.connect(lambda f: f())
 

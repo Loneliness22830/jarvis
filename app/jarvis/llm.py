@@ -11,6 +11,18 @@ SERVICES = {
 }
 
 
+_live = set()
+
+
+def abort():
+    """Обриває всі запити негайно, навіть якщо модель ще мовчить."""
+    for r in list(_live):
+        try:
+            r.fp.raw._sock.shutdown(socket.SHUT_RDWR)
+        except (OSError, AttributeError):
+            pass
+
+
 class LLMError(RuntimeError):
     """Текст можна показати користувачу."""
 
@@ -50,6 +62,7 @@ def _open(url, payload, headers, timeout):
 
 def _events(resp, stop):
     """Рядки «data: …» із потоку подій."""
+    _live.add(resp)
     try:
         for raw in resp:
             if stop():
@@ -68,6 +81,7 @@ def _events(resp, stop):
             log.warning("llm stream: %r", e)
             raise LLMError("Зв'язок з моделлю обірвався")
     finally:
+        _live.discard(resp)
         resp.close()
 
 

@@ -1,8 +1,9 @@
 """Збирає все докупи: мікрофон, розпізнавання, команди, голос. Про вікна нічого не знає."""
 import logging, queue, threading, time
-from . import engine as eng, models, paths, speech, updater
+from . import engine as eng, llm, models, paths, speech, updater
 from .apps import Apps
 from .brain import Brain, Result
+from .mind import Mind
 from .scheduler import Scheduler
 from .settings import Settings
 from .store import CommandStore
@@ -23,6 +24,8 @@ class Assistant:
         self.apps = Apps()
         self.vars = {}
         self.brain = Brain(self, self.store, self.settings)
+        self.mind = self.brain.mind = Mind(self.settings, self.store, emit, lambda: self.state in ("idle", "no_model") and not self.jobs.qsize())
+        self.thinking = self.follow = False
         self.speaker = speech.Speaker()
         self.engine = None
         self.recognizer = None
@@ -86,6 +89,7 @@ class Assistant:
     def shutdown(self):
         self.hotkey.clear()
         self.scheduler.stop()
+        self.mind.close()
         self.mic.set(False)
         self.speaker.stop()
         if self.engine:
@@ -108,6 +112,8 @@ class Assistant:
         if {"wake", "mic"} & kw.keys():
             self.apply_mic()
             self.emit("settings", kw)
+        if {"ai", "ai_size", "ai_device", "ai_style", "ai_model", "ai_base", "address", "wake_name"} & kw.keys():
+            threading.Thread(target=self.mind.restart, daemon=True).start()
         if "match" in kw:
             self.brain.reload()
         self.apply_voice()
@@ -128,6 +134,9 @@ class Assistant:
         if not self.engine:
             self.emit("not_ready", None)
             return
+        self.mind.wake()
+        if self.thinking:
+            self.mind.hush()
         with self.lock:
             if self.talking:                     # перебиваємо відповідь і одразу слухаємо
                 self.listen_next = True
@@ -154,10 +163,14 @@ class Assistant:
             if self.brain.waiting:
                 self.brain.cancel()
                 self.emit("reply", Result("Не почув відповіді, скасовано.", ok=False))
-            self._tone("done")
+            if not self.follow:                  # після балачки просто замовкаємо
+                self._tone("done")
+            self.follow = False
             self.emit("timeout", None)
         elif kind == "text":
             self.jobs.put(("text", data, True))
+        elif kind == "wake":
+            self.mind.wake()
         else:
             self.emit(kind, data)
 
@@ -191,7 +204,12 @@ class Assistant:
                     r = self.brain.execute(a, b)
                 else:
                     self.emit("heard", a)
+                    self.mind.interrupt_study()
                     r = self.brain.handle(a)
+                    if r.talk:
+                        self._talk(a, r.fallback, by_voice=b)
+                        continue
+                    self.mind.chat.note(a, r.text)
                 self.emit("reply", r)
                 if r.voice:
                     self.say(r.voice, listen=r.ask)
@@ -201,6 +219,65 @@ class Assistant:
             except Exception:
                 log.exception("job")
                 self._finished(False)
+
+    def _talk(self, text, fallback, by_voice):
+        """Відповідь моделі: звучить і з'являється на екрані в міру того, як народжується."""
+        self.thinking = True
+        self._state("busy")
+        if self.engine:
+            self.engine.q.put("busy")
+        parts, shown, tail, ok, title = queue.Queue(), [], None, True, "Розмова"
+        speaking = False
+
+        def out(sentence):
+            nonlocal speaking
+            shown.append(sentence)
+            self.emit("partial", " ".join(shown))
+            parts.put(sentence)
+            if not speaking and self.settings["voice_on"]:
+                speaking = True
+                self.say(iter(parts.get, None), listen=False)
+        try:
+            for kind, part in self.mind.chat.reply(text):
+                if kind == "say":
+                    out(part)
+                    continue
+                r = self.brain.do_phrase(part, text)
+                title, ok, tail = r.title or title, r.ok, r
+                if r.text:
+                    out(r.text)
+                if r.ask or not r.ok:
+                    break
+            stopped = self.mind.chat.stop.is_set()
+            if not shown and not tail and not stopped:
+                raise llm.LLMError("Модель промовчала")
+        except llm.LLMError as e:
+            stopped = self.mind.chat.stop.is_set()
+            if not shown and not stopped:
+                if fallback:                     # модель недоступна, а схожа команда є: робимо, як раніше
+                    r = self.brain.do(fallback, text)
+                else:
+                    r = Result(f"{e}.", ok=False)
+                tail, ok, title = r, r.ok, r.title or title
+                if r.text:
+                    out(r.text)
+        finally:
+            self.thinking = False
+        ask = bool(tail and tail.ask)
+        if not (tail and tail.title):
+            self.brain.last = " ".join(shown) or self.brain.last
+        self.emit("reply", Result(" ".join(shown), "", ok, ask, title))
+        # після балачки можна продовжити без імені, після команди це зайве
+        follow = ask or by_voice and self.settings["follow_up"] and not tail and bool(shown) and not stopped
+        self.follow = follow and not ask
+        if speaking:
+            with self.lock:
+                self.listen_next = self.listen_next or follow
+            parts.put(None)
+        elif not stopped:                        # якщо перебили, то вже слухаємо нове: не заважаємо
+            if tail:
+                self._tone("done" if ok else "error")
+            self._finished(follow)
 
     def say(self, text, listen=False):
         with self.lock:

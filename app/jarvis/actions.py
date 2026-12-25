@@ -563,6 +563,45 @@ def _notes_open(ctx, p):
     winapi.shell_open(str(notes_file()))
 
 
+# ---------- пам'ять ----------
+
+@action("memory", "Керувати пам'яттю", F("do", "Дія", "choice", [("add", "Запам'ятати"), ("forget", "Забути про щось"), ("list", "Сказати, що знає"), ("wipe", "Забути все"), ("fresh", "Почати нову розмову")]),
+        F("text", "Що саме", placeholder="{текст}"))
+def _memory_do(ctx, p):
+    m, do, text = ctx.mind.memory, p.get("do") or "add", p.get("text", "").strip()
+    if do == "add":
+        if not text:
+            raise Fail("Не почув, що запам'ятати")
+        f = m.add(text)
+        ctx.mind.chat.prompt = None              # щоб уже наступна відповідь про це знала
+        ctx.emit("memory", None)
+        if f:
+            return "Запам'ятав."
+        from .memory import SECRET
+        raise Fail("Паролів і номерів карток я не запам'ятовую" if SECRET.search(text) else "Я це вже знаю")
+    if do == "forget":
+        hits = m.find(text)[:3]
+        if not hits:
+            raise Fail("Не знайшов у пам'яті нічого про це")
+        m.remove(*[f["id"] for f in hits])
+        ctx.mind.chat.reset()
+        ctx.emit("memory", None)
+        return "Забув: " + "; ".join(f["text"] for f in hits) + "."
+    if do == "wipe":
+        m.forget_everything()
+        ctx.mind.chat.reset(); ctx.mind.chat.unread = []
+        ctx.emit("memory", None)
+        return "Усе забув. Починаємо з чистого аркуша."
+    if do == "fresh":
+        ctx.mind.chat.reset()
+        return "Гаразд, про що поговоримо?"
+    if not m.facts:
+        return "Поки нічого. Розкажи про себе або скажи: запам'ятай, що я люблю каву."
+    last = [f["text"].rstrip(".") for f in m.facts[-8:]]
+    more = len(m.facts) - len(last)
+    return "Ось що знаю. " + ". ".join(last) + "." + (f" І ще {uk.count(more, 'запис', 'записи', 'записів')} на сторінці «Пам'ять»." if more else "")
+
+
 # ---------- сам Jarvis ----------
 
 @action("jarvis", "Керувати самим Jarvis", F("do", "Дія", "choice", [("show", "Показати вікно"), ("commands", "Показати команди"), ("pause", "Не слухати ключове слово"),

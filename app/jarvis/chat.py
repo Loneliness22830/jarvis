@@ -2,8 +2,9 @@
 import datetime as dt, logging, re, threading, time
 from . import llm
 from .matcher import expand
+from .memory import stems
 from .speech_text import split_ready
-from .uktext import MONTHS, WEEKDAYS, clean
+from .uktext import MONTHS, WEEKDAYS, clean, words_to_digits
 
 log = logging.getLogger("jarvis.chat")
 SESSION = 15 * 60                  # с: після такої паузи починаємо розмову з чистого аркуша, але з пам'яттю
@@ -99,18 +100,18 @@ class Chat:
         if not self.turns or not self.prompt:
             self.started, self.prompt = now, self.system(text)
         if len(self.turns) > 26:                 # скорочуємо рідко й одразу помітно, щоб не перечитувати щоразу
-            self.turns = self.turns[-10:]
+            self.turns, self.prompt = self.turns[-10:], self.system(text)      # давнє вже стало нотатками, вони в підказці
         self.last = now
-        self.stop.clear()
         with self.busy:
-            messages = self.turns + [{"role": "user", "content": self._frame(text)}]
-            self.turns.append({"role": "user", "content": text})
+            self.stop.clear()
+            self.turns.append({"role": "user", "content": self._frame(text)})      # зберігаємо дослівно: модель упізнає вже прочитане
+            messages = list(self.turns)
             got, buf, said = "", "", []
             try:
                 for piece in llm.stream(self.config(), self.prompt, messages, stop=self.stop.is_set):
                     got += piece
                     buf += piece
-                    ready, buf = split_ready(buf)
+                    ready, buf = split_ready(buf, eager=not said and not CMD.match(buf) and "КОМ" not in buf[:8].upper())
                     for part in ready:
                         yield from self._emit(part, said)
                 if not self.stop.is_set():
@@ -176,12 +177,14 @@ class Chat:
             if isinstance(n, int) and 1 <= n <= len(facts) and len(t) > 3 and t != facts[n - 1]["text"]:
                 self.memory.change(facts[n - 1]["id"], t); new.append(t)
         for t in (d.get("add") or [])[:4]:
-            if isinstance(t, str) and (f := self.memory.add(t, "з розмови")):
+            # модель інколи записує власні слова: лишаємо тільки те, що справді звучало від людини
+            if isinstance(t, str) and stems(t) & stems(heard) and (f := self.memory.add(t, "з розмови")):
                 new.append(f["text"])
         return new
 
 
-def can_learn_phrase(said):
-    """Формулювання варто вчити, якщо воно зрозуміле саме по собі, без контексту розмови."""
+def can_learn_phrase(said, command):
+    """Формулювання варто вчити, якщо воно зрозуміле саме по собі: без контексту, чисел і тексту, що щоразу інший."""
     w = clean(said).split()
-    return 1 <= len(w) <= 8 and not CONTEXTUAL & set(w)
+    slots = set(re.findall(r"\{([^{}]+)\}", " ".join(command.get("phrases", []))))
+    return 2 <= len(w) <= 8 and not CONTEXTUAL & set(w) and not re.search(r"\d", words_to_digits(" ".join(w))) and slots <= {"програма", "запит", "місто", "валюта"}

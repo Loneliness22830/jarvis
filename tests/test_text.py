@@ -105,7 +105,8 @@ def test_alarm_dates_and_choice(tmp_path):
     assert "07:00" in actions._alarm(c, {"when": "сьому ранку"}) and "06:30" in actions._alarm(c, {"when": "6:30"})
     assert all(i["at"] > time.time() for i in c.scheduler.items)
     assert "1 січня" in actions._days_until(c, {"day": "нового року"}) or "сьогодні" in actions._days_until(c, {"day": "нового року"})
-    assert any(x in actions._choose(c, {"options": "чай чи кава"}) for x in ("чай", "кава"))
+    picked = actions._choose(c, {"options": "чай чи кава"})
+    assert "чай" in picked or "кава" in picked
     with pytest.raises(actions.Fail): actions._choose(c, {"options": "чай"})
 
 

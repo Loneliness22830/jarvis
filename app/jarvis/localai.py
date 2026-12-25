@@ -1,5 +1,5 @@
 """Модель на цьому комп'ютері: завантаження, вибір пристрою, запуск і зупинка llama.cpp."""
-import hashlib, json, logging, os, secrets, shutil, socket, subprocess, threading, time, urllib.request, zipfile
+import hashlib, json, logging, os, re, secrets, shutil, socket, subprocess, threading, time, urllib.request, zipfile
 from . import llm, models, paths, winapi
 
 log = logging.getLogger("jarvis.local")
@@ -75,12 +75,14 @@ class Server:
                 return "restored"
         except (OSError, ValueError) as e:
             log.warning("slot restore: %s", e)
-            (self.saved() / name).unlink(missing_ok=True)
         self._post("/v1/chat/completions", {"model": "local", "max_tokens": 1, "cache_prompt": True, "chat_template_kwargs": {"enable_thinking": False},
                                             "messages": [{"role": "system", "content": system}, {"role": "user", "content": "[now:"}]})
         try:
             for old in self.saved().glob("*.bin"):
-                old.unlink()
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
             self._post("/slots/0?action=save", {"filename": name}, 60)
         except (OSError, ValueError) as e:
             log.warning("slot save: %s", e)
@@ -103,3 +105,124 @@ class Server:
         if self.proc:
             self.log.close()
         self.proc = self.job = None
+
+
+# ---------- вибір, завантаження, запуск ----------
+
+def exe():
+    return next(iter(engine_dir().rglob("llama-server.exe" if winapi.WINDOWS else "llama-server")), None) if engine_dir().exists() else None
+
+
+def model_path(size):
+    return root() / MODELS[size]["file"]
+
+
+def installed(size):
+    return size in MODELS and exe() is not None and model_path(size).exists() and model_path(size).stat().st_size == MODELS[size]["size"]
+
+
+def any_installed():
+    return next((s for s in ("medium", "small") if installed(s)), "")
+
+
+def devices():
+    """-> [(назва відеокарти, ГБ)]"""
+    if not exe():
+        return []
+    try:
+        kw = {"creationflags": 0x08000000} if winapi.WINDOWS else {}
+        out = subprocess.run([str(exe()), "--list-devices"], capture_output=True, timeout=40, stdin=subprocess.DEVNULL, **kw)
+        text = (out.stdout + out.stderr).decode("utf-8", "replace")
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [(m[1].strip(), int(m[2]) / 1024) for m in re.finditer(r"^\s*\w+\d+:\s*(.+?)\s*\((\d+) MiB", text, re.M)]
+
+
+def recommend():
+    """Яка модель буде і розумною, і достатньо швидкою саме тут."""
+    try:
+        ram = winapi.memory()[1]
+    except winapi.NotSupported:
+        ram = 16
+    vram = max((g for n, g in devices() if not re.search(r"intel|radeon(?:\(tm\))? graphics|vega|llvmpipe", n, re.I)), default=0)
+    return "medium" if vram >= 5.5 or ram >= 12 else "small"
+
+
+def install_engine(progress, cancelled):
+    if exe():
+        return
+    root().mkdir(parents=True, exist_ok=True)
+    z = root() / "engine.zip"
+    models._download(ENGINE["url"], z, lambda s, d, t: progress("engine", d, t), cancelled)
+    if _sha(z) != ENGINE["sha256"]:
+        z.unlink(missing_ok=True)
+        raise OSError("файл пошкоджено, спробуй ще раз")
+    tmp = root() / "engine.tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    with zipfile.ZipFile(z) as f:
+        for m in f.infolist():
+            name = os.path.basename(m.filename)
+            if name and name.lower().endswith((".dll", "llama-server.exe")):       # решта інструментів не потрібна
+                (tmp / name).parent.mkdir(parents=True, exist_ok=True)
+                (tmp / name).write_bytes(f.read(m))
+    for dll in (paths.ROOT / "runtime").glob("*140*.dll"):                         # щоб не вимагати окремо VC++ Redistributable
+        if not (tmp / dll.name).exists():
+            shutil.copy2(dll, tmp / dll.name)
+    for old in root().glob("llama-*"):
+        shutil.rmtree(old, ignore_errors=True)
+    os.replace(tmp, engine_dir())
+    z.unlink(missing_ok=True)
+
+
+def _sha(path, progress=None):
+    h, done, total = hashlib.sha256(), 0, path.stat().st_size
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 22):
+            h.update(chunk); done += len(chunk)
+            if progress:
+                progress(done, total)
+    return h.hexdigest()
+
+
+def install(size, progress, cancelled=lambda: False):
+    """Завантажує рушій і модель. -> розмір, який обрано. progress(етап, зроблено, усього)"""
+    install_engine(progress, cancelled)
+    size = size if size in MODELS else recommend()
+    m = MODELS[size]
+    if installed(size):
+        return size
+    part = root() / (m["file"] + ".part")
+    have = part.stat().st_size if part.exists() else 0
+    if shutil.disk_usage(root()).free < m["size"] - have + 1_000_000_000:
+        raise OSError(f"замало місця на диску: потрібно {m['size'] / 1e9 + 1:.0f} ГБ")
+    if have < m["size"]:
+        models._download(m["url"], part, lambda s, d, t: progress("model", d, m["size"]), cancelled)
+    if _sha(part, lambda d, t: progress("check", d, t)) != m["sha256"]:
+        part.unlink(missing_ok=True)
+        raise OSError("файл пошкоджено під час завантаження, спробуй ще раз")
+    os.replace(part, model_path(size))
+    for other in MODELS:                         # стара модель більше не потрібна, а місця займає багато
+        if other != size:
+            model_path(other).unlink(missing_ok=True)
+    return size
+
+
+def fastest(size, progress=lambda *a: None):
+    """Вбудована відеокарта буває і швидшою, і повільнішою за процесор, тому просто міряємо."""
+    if not devices():
+        return "cpu"
+    took = {}
+    for i, dev in enumerate(("auto", "cpu")):
+        progress("tune", i, 2)
+        s = Server(exe(), model_path(size), dev)
+        try:
+            s.start()
+            t = time.time()
+            llm.ask(s.config, "Answer in Ukrainian. " + "Speak briefly and clearly. " * 40, "Порахуй від одного до десяти словами.", max_tokens=30, timeout=120)
+            took[dev] = time.time() - t
+        except llm.LLMError as e:
+            log.warning("tune %s: %s", dev, e)
+        finally:
+            s.stop()
+    log.info("speed: %s", took)
+    return min(took, key=took.get) if took else "cpu"

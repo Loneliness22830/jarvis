@@ -1,9 +1,9 @@
 import logging, threading, time
 from PySide6.QtCore import QObject, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QPlainTextEdit, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QMainWindow,
                                QMenu, QMessageBox, QProgressBar, QScrollArea, QSlider, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
-from .. import engine, models, paths, updater, winapi
+from .. import engine, llm, localai, models, paths, updater, winapi
 from ..actions import REGISTRY
 from ..speech import VOICES
 from ..uktext import MONTHS, WEEKDAYS
@@ -54,10 +54,13 @@ class Home(QWidget):
         self.upd_text = label("", "", True); self.upd_text.setAlignment(Qt.AlignCenter); self.upd_notes = label("", "muted", True); self.upd_notes.setTextFormat(Qt.PlainText)
         self.upd = Panel("Оновлення", "moss", self.upd_text, self.upd_notes, row(None, button("Оновити", self.win.start_update, "primary"), button("Пізніше", lambda: self.upd.hide()), None)); self.upd.hide()
         l.addWidget(self.upd)
+        self.ai_text = label("", "", True); self.ai_text.setAlignment(Qt.AlignCenter); self.ai_bar = QProgressBar(); self.ai_bar.setTextVisible(False); self.ai_bar.setRange(0, 1000)
+        self.ai_get = button("Увімкнути", self._ai_on, "primary"); self.ai_more = button("Інші варіанти", lambda: self.win.show_talk()); self.ai_no = button("Не зараз", lambda: (self.a.update(ai_offer=False), self.offer())); self.ai_stop = button("Зупинити", lambda: self.win.ai_cancel.set())
+        self.ai = Panel("Розмова", "tide", self.ai_text, self.ai_bar, row(None, self.ai_get, self.ai_more, self.ai_no, self.ai_stop, None)); self.ai.hide(); l.addWidget(self.ai)
         self.yes = button("Так", lambda: self._answer(True), "primary"); self.no = button("Ні", lambda: self._answer(False))
         self.ask = row(None, self.yes, self.no, None); self.ask.hide(); l.addWidget(self.ask)
         l.addSpacing(8)
-        self.input = QLineEdit(); self.input.setObjectName("command"); self.input.setPlaceholderText("Або напиши команду тут"); self.input.returnPressed.connect(self._send)
+        self.input = QLineEdit(); self.input.setObjectName("command"); self.input.setPlaceholderText("Або напиши тут"); self.input.returnPressed.connect(self._send)
         l.addWidget(self.input)
         # права колонка
         self.log_body = QWidget(); self.log_body.setObjectName("scroll"); self.log_l = QVBoxLayout(self.log_body); self.log_l.setContentsMargins(0, 0, 8, 0); self.log_l.setSpacing(3)
@@ -70,7 +73,7 @@ class Home(QWidget):
         side = QWidget(); side.setFixedWidth(316); sl = QVBoxLayout(side); sl.setContentsMargins(0, 0, 0, 0); sl.setSpacing(18)
         journal = Panel("Журнал", "tide"); journal.box.addWidget(self.area); sl.addWidget(journal, 1); sl.addWidget(Panel("Заплановано", "moss", self.planned))
         root.addWidget(side)
-        self.last = "ще не було"
+        self.last, self.live = "ще не було", None
         self.t = QTimer(self, interval=1000, timeout=self.refresh)
 
     def showEvent(self, e): self.refresh(); self.t.start()
@@ -82,7 +85,7 @@ class Home(QWidget):
         mic = "немає доступу" if a.mic.failed else "слухає" if a.mic.stream else "вимкнено"
         ms = a.recognizer.ms if a.recognizer else 0
         rec = f"{ms} мс" if ms else {"no_model": "потрібна модель", "loading": "запускається", "broken": "помилка"}.get(a.base, "готове") if not a.engine else "готове"
-        self.orb.set_notes([("Мікрофон", mic), ("Розпізнавання", rec), ("Остання команда", self.last), ("Команди", f"{len(a.brain.matcher.items)} увімкнено")])
+        self.orb.set_notes([("Мікрофон", mic), ("Розпізнавання", rec), ("Остання команда", self.last), ("Розмова", self._mind_state())])
         out = []
         for i in a.scheduler.pending()[:4]:
             left = max(0, int(i["at"] - time.time()))
@@ -93,6 +96,14 @@ class Home(QWidget):
         text = "\n".join(out) or "Таймерів і нагадувань немає."
         if text != self.planned.text():
             self.planned.setText(text)
+
+    def _mind_state(self):
+        m = self.a.mind
+        if m.kind == "off":
+            return "вимкнено"
+        if not m.ready():
+            return "потрібен ключ" if m.kind != "local" else "потрібна модель"
+        return "думає" if self.a.thinking else "вчиться" if m.studying else "готова" if m.kind != "local" or m.server else "відпочиває"
 
     def offer(self):
         """Пропонує завантажити те, чого бракує: розпізнавання обов'язкове, голоси за бажанням."""
@@ -108,6 +119,18 @@ class Home(QWidget):
             self.later.setVisible(need == ["voice"])
         self.setup.setVisible(self.win.loading or "asr" in need or need == ["voice"] and self.a.settings["voice_offer"])
 
+        busy = self.win.ai_loading
+        self.ai.setVisible(busy or not self.setup.isVisibleTo(self) and not self.upd.isVisibleTo(self) and not need and self.a.settings["ai"] == "off" and self.a.settings["ai_offer"])
+        for w in (self.ai_bar, self.ai_stop):
+            w.setVisible(busy)
+        for w in (self.ai_get, self.ai_more, self.ai_no):
+            w.setVisible(not busy)
+        if not busy:
+            self.ai_text.setText("Хочеш, щоб я відповідав на будь-які запитання і запам'ятовував важливе про тебе? Безкоштовна модель працює на цьому комп'ютері, без інтернету. Завантаження 3–5 ГБ, один раз.")
+
+    def _ai_on(self):
+        self.a.update(ai="local"); self.win.settings.talk.sync(); self.win.download_ai()
+
     def _later(self):
         self.a.update(voice_offer=False); self.offer()
 
@@ -119,6 +142,16 @@ class Home(QWidget):
     def _answer(self, v):
         self.ask.hide(); self.a.answer(v)
 
+    def stream(self, text):
+        """Відповідь моделі дописується в той самий рядок журналу."""
+        if self.live is None:
+            self.live = self.add(text, False)
+        else:
+            self.live.setText(text)
+
+    def whisper(self, text):
+        self.add(text, False).setObjectName("muted")
+
     def add(self, text, mine, ok=True):
         self.empty.hide()
         stamp = time.strftime("%H:%M  ") if mine else ""
@@ -127,6 +160,7 @@ class Home(QWidget):
         self.log_l.insertWidget(self.log_l.count() - 1, t)
         while self.log_l.count() > 62:           # назавжди розмову не зберігаємо
             self.log_l.takeAt(1).widget().deleteLater()
+        return t
 
     def set_state(self, s):
         wake = self.a.settings["wake"]
@@ -135,7 +169,7 @@ class Home(QWidget):
         name = self.a.settings.wake_names[0]
         self.state.setText(f"Чекаю на «{name}»" if shown == "idle" else STATES.get(shown, ""))
         keys = pretty_keys(self.a.settings["hotkey"])
-        self.hint.setText({"idle": f"Скажи «{name}» або натисни {keys}", "off": f"Натисни {keys} або клацни на кулю", "listen": "Говори команду",
+        self.hint.setText({"idle": f"Скажи «{name}» або натисни {keys}", "off": f"Натисни {keys} або клацни на кулю", "listen": "Говори",
                            "capture": "Замовкни на мить, і я почну виконувати", "loading": "Завантажую модель у пам'ять", "speaking": f"{keys}, щоб перебити",
                            "no_model": "Голос запрацює після завантаження. Команди текстом працюють уже зараз."}.get(shown, ""))
         self.offer()
@@ -273,6 +307,162 @@ def pretty_phrase(p, full=False):
     return " / ".join(map(f, es[:6])) + (" / …" if len(es) > 6 else "") if full else f(es[0])
 
 
+class MemoryPage(QWidget):
+    """Усе, що Джарвіс знає про людину. Нічого прихованого: видно, можна виправити чи стерти."""
+
+    def __init__(self, win):
+        super().__init__()
+        self.setObjectName("page")
+        self.win, self.a = win, win.a
+        l = QVBoxLayout(self); l.setContentsMargins(16, 24, 28, 24); l.setSpacing(14)
+        self.on = QCheckBox("Запам'ятовувати нове з розмов"); self.on.setChecked(self.a.settings["ai_memory"]); self.on.toggled.connect(lambda v: self.a.update(ai_memory=v))
+        l.addWidget(row(label("Пам'ять", "h1"), None, self.on))
+        l.addWidget(label("Після розмови я перечитую її й записую важливе про тебе. Файли лежать на цьому комп'ютері. Якщо розмовляєш через сервіс в інтернеті, доречні записи надсилаються йому разом із запитанням.", "muted", True))
+        self.tree = QTreeWidget(); self.tree.setColumnCount(3); self.tree.setHeaderLabels(["Що я знаю", "Звідки", "Коли"]); self.tree.setRootIsDecorated(True); self.tree.setIndentation(16)
+        self.tree.setColumnWidth(0, 560); self.tree.setColumnWidth(1, 130); self.tree.itemChanged.connect(self._changed); self.tree.itemSelectionChanged.connect(self._sel)
+        l.addWidget(self.tree, 1)
+        self.input = QLineEdit(); self.input.setPlaceholderText("Додай сам, наприклад: Люблю каву без цукру"); self.input.returnPressed.connect(self._add)
+        l.addWidget(row(self.input, button("Запам'ятати", self._add)))
+        self.b_del = button("Забути вибране", self._delete); self.count = label("", "muted")
+        l.addWidget(row(self.b_del, self.count, None, button("Забути все", self._wipe)))
+        self.refresh()
+
+    def showEvent(self, e): self.refresh()
+
+    def refresh(self):
+        m = self.a.mind.memory
+        self.tree.blockSignals(True); self.tree.clear()
+        for title, items, text, src in (("Про тебе", m.facts, lambda f: f["text"], lambda f: f.get("from", "")), ("Твої формулювання команд", m.phrases, lambda p: f"«{p['said']}» це «{p['does']}»", lambda p: "навчився")):
+            g = QTreeWidgetItem(self.tree, [f"{title}: {len(items)}"]); g.setFlags(Qt.ItemIsEnabled); f = g.font(0); f.setBold(True); g.setFont(0, f); g.setFirstColumnSpanned(True); g.setExpanded(True)
+            for i in reversed(items):
+                it = QTreeWidgetItem(g, [text(i), src(i), time.strftime("%d.%m.%Y", time.localtime(i["at"]))]); it.setData(0, Qt.UserRole, i["id"])
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | (Qt.ItemIsEditable if items is m.facts else Qt.NoItemFlags)); it.setToolTip(0, "Двічі клацни, щоб виправити" if items is m.facts else "")
+        self.tree.blockSignals(False)
+        self.count.setText(f"Збережених реплік: {len(m.talks)}")
+        self._sel()
+
+    def _sel(self):
+        self.b_del.setEnabled(bool(self.tree.selectedItems()))
+
+    def _changed(self, it, col):
+        if col == 0 and it.data(0, Qt.UserRole):
+            self.a.mind.memory.change(it.data(0, Qt.UserRole), it.text(0)); self.a.mind.chat.prompt = None
+
+    def _add(self):
+        t = self.input.text().strip()
+        if t and self.a.mind.memory.add(t, "записано тобою"):
+            self.input.clear(); self.a.mind.chat.prompt = None; self.refresh()
+        elif t:
+            QMessageBox.information(self, "Не записав", "Таке вже є в пам'яті, або схоже на пароль чи номер картки. Їх я не зберігаю.")
+
+    def _delete(self):
+        for it in self.tree.selectedItems():
+            i = it.data(0, Qt.UserRole)
+            self.a.mind.memory.remove(i); self.a.mind.memory.unlearn(i)
+        self.a.mind.chat.reset(); self.refresh()
+
+    def _wipe(self):
+        if QMessageBox.question(self, "Забути все", "Стерти все, що я про тебе знаю, вивчені формулювання та минулі розмови? Повернути їх не можна.") == QMessageBox.Yes:
+            self.a.mind.memory.forget_everything(); self.a.mind.chat.reset(); self.a.mind.chat.unread = []; self.refresh()
+
+
+AI_KINDS = [("off", "Вимкнено, лише команди"), ("local", "На цьому комп'ютері: безкоштовно і приватно"), ("claude", "Claude через інтернет: значно розумніший, платний"),
+            ("gemini", "Google Gemini через інтернет"), ("other", "Інший сервіс, сумісний з OpenAI")]
+AI_NOTES = {"claude": "Оплата за використання, з окремого рахунку розробника, не з підписки Claude. Одна відповідь зазвичай коштує частку цента. Текст розмови й доречні нотатки про тебе надсилаються до Anthropic. Звук не надсилається.",
+            "gemini": "Є безкоштовний тариф з обмеженнями. На ньому Google може використовувати твої тексти для своїх продуктів, і їх можуть переглядати люди. Звук не надсилається.",
+            "other": "Адреса має закінчуватися на /v1. Підійде і Ollama чи LM Studio: http://127.0.0.1:11434/v1. Текст розмови й доречні нотатки надсилаються туди."}
+
+
+class TalkPanel(Panel):
+    tested = Signal(str, bool)
+
+    def __init__(self, page):
+        self.page, self.win, self.a = page, page.win, page.a
+        s = self.a.settings
+        self.kind = page._combo(AI_KINDS, s["ai"], self._kind)
+        self.size_ = page._combo([("", "Підібрати самому"), ("medium", "Більша, 5,2 ГБ: розумніша, від 12 ГБ пам'яті"), ("small", "Менша, 3,3 ГБ: швидша, але простіша")], s["ai_size"], self._size)
+        self.dev = page._combo([("auto", "Відеокарта, якщо вона є"), ("cpu", "Лише процесор")], s["ai_device"], lambda v: self.a.update(ai_device=v))
+        self.status = label("", "muted", True); self.bar = QProgressBar(); self.bar.setTextVisible(False); self.bar.setRange(0, 1000)
+        self.get = button("Завантажити", lambda: self.win.download_ai(), "primary"); self.halt = button("Зупинити", lambda: self.win.ai_cancel.set())
+        self.local = QWidget(); ll = QVBoxLayout(self.local); ll.setContentsMargins(0, 0, 0, 0); ll.setSpacing(12)
+        for w in (page._grid(("Модель", self.size_), ("Обчислює", self.dev)), self.status, self.bar, row(self.get, self.halt, None)):
+            ll.addWidget(w)
+        self.note = label("", "muted", True)
+        self.key = QLineEdit(); self.key.setEchoMode(QLineEdit.Password); self.key.editingFinished.connect(self._save_key)
+        self.model = QLineEdit(); self.model.editingFinished.connect(self._save_model); self.base = QLineEdit(s["ai_base"]); self.base.setPlaceholderText("https://…/v1"); self.base.editingFinished.connect(lambda: self.a.update(ai_base=self.base.text().strip()))
+        self.base_label = label("Адреса", "muted"); self.link = button("Де взяти ключ", self._link); self.try_ = button("Перевірити", self._test); self.result = label("", "muted", True)
+        self.cloud = QWidget(); cl = QVBoxLayout(self.cloud); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(12)
+        g = page._grid(("Ключ", self.key), ("Модель", self.model)); g.layout().addWidget(self.base_label, 2, 0); g.layout().addWidget(self.base, 2, 1)
+        for w in (self.note, g, row(self.try_, self.link, None), self.result):
+            cl.addWidget(w)
+        self.style_ = QPlainTextEdit(s["ai_style"]); self.style_.setFixedHeight(64); self.style_.setPlaceholderText("Як мені поводитися? Наприклад: жартуй частіше, відповідай одним реченням")
+        self.style_timer = QTimer(singleShot=True, interval=1500, timeout=lambda: self.a.update(ai_style=self.style_.toPlainText().strip())); self.style_.textChanged.connect(self.style_timer.start)
+        self.rest = QWidget(); rl = QVBoxLayout(self.rest); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(12)
+        for w in (page._grid(("Характер", self.style_)), page._check("Після відповіді слухати далі без імені", s["follow_up"], lambda v: self.a.update(follow_up=v))):
+            rl.addWidget(w)
+        super().__init__("Розмова", "tide", self.kind, self.local, self.cloud, self.rest, spacing=12)
+        self.tested.connect(self._tested)
+        self.sync()
+
+    def _kind(self, v):
+        self.a.update(ai=v, ai_offer=False); self.result.clear(); self.sync(); self.win.home.offer()
+
+    def _size(self, v):
+        self.a.update(ai_size=v); self.sync()
+
+    def _link(self):
+        QDesktopServices.openUrl(QUrl(llm.SERVICES[self.a.settings["ai"]]["keys"]))
+
+    def _save_key(self):
+        k = self.key.text().strip()
+        if k:
+            try:
+                self.a.mind.keys.put(self.a.settings["ai"], k)
+            except OSError as e:
+                self._tested(str(e), False); return
+            self.key.clear(); self.sync()
+
+    def _save_model(self):
+        k = self.a.settings["ai"]; m = {**self.a.settings["ai_model"], k: self.model.text().strip()}
+        if m != self.a.settings["ai_model"] and self.model.text().strip() != llm.SERVICES.get(k, {}).get("model"):
+            self.a.update(ai_model=m)
+
+    def _test(self):
+        self._save_key(); self._save_model(); self.result.setText("Питаю…"); self.try_.setEnabled(False)
+
+        def go():
+            try:
+                self.tested.emit("Працює. Відповідь: " + llm.ask(self.a.mind.cloud(), "Відповідай українською одним коротким реченням.", "Привітайся.", max_tokens=100, timeout=30)[:200], True)
+            except llm.LLMError as e:
+                self.tested.emit(f"{e}.", False)
+            except Exception as e:
+                log.exception("ai test"); self.tested.emit(f"Не вийшло: {e}", False)
+        threading.Thread(target=go, daemon=True).start()
+
+    def _tested(self, text, ok):
+        self.try_.setEnabled(True); self.result.setObjectName("good" if ok else "bad"); self.result.setText(text); self.result.style().unpolish(self.result); self.result.style().polish(self.result)
+
+    def sync(self):
+        s, busy = self.a.settings, self.win.ai_loading
+        k = s["ai"]
+        self.kind.blockSignals(True); self.kind.setCurrentIndex(self.kind.findData(k)); self.kind.blockSignals(False)
+        self.local.setVisible(k == "local"); self.cloud.setVisible(k in llm.SERVICES); self.rest.setVisible(k != "off")
+        if k == "local":
+            have, want = localai.any_installed(), s["ai_size"]
+            done = bool(have) and want in ("", have)
+            self.bar.setVisible(busy); self.halt.setVisible(busy); self.get.setVisible(not busy and not done)
+            if not busy:
+                self.status.setText(f"Готово, працює {localai.MODELS[have]['name']}." if done else "Модель завантажується один раз і далі працює без інтернету." + (" Попередню я видалю." if have else ""))
+        if k in llm.SERVICES:
+            v = llm.SERVICES[k]
+            self.note.setText(AI_NOTES[k]); self.key.setPlaceholderText("збережено, встав новий, щоб замінити" if self.a.mind.keys.get(k) else "встав ключ сюди" + (", якщо він потрібен" if k == "other" else ""))
+            self.model.setText(s["ai_model"].get(k) or v["model"]); self.link.setVisible(bool(v["keys"])); self.base.setVisible(k == "other"); self.base_label.setVisible(k == "other")
+
+    def progress(self, stage, d, t):
+        text = {"engine": "Готую рушій", "model": f"Завантажено {d / 1e9:.2f} з {t / 1e9:.1f} ГБ", "check": "Перевіряю файл", "tune": "Підбираю найшвидший режим, це до хвилини"}[stage]
+        self.bar.setValue(int(d / t * 1000) if t else 0); self.status.setText(text + ".")
+
+
 class SettingsPage(Page):
     def __init__(self, win):
         super().__init__("Налаштування")
@@ -285,6 +475,7 @@ class SettingsPage(Page):
         self.match = self._combo([("strict", "Точно: менше хибних спрацювань"), ("normal", "Звичайно"), ("loose", "Поблажливо: якщо часто не розуміє")], s["match"], lambda v: self.a.update(match=v))
         self._section("Як мене покликати", "ember", self.wake, self._grid(("Ім'я", self.name), ("Гаряча клавіша", self.key), ("Розпізнавання фраз", self.match)), self.key_msg,
                       label("Мовлення розпізнається тут, на твоєму комп'ютері: звук не записується й нікуди не надсилається. Якщо вимкнути ім'я, мікрофон вмикатиметься тільки від клавіші.", "muted", True))
+        self.talk = TalkPanel(self); self.l.addWidget(self.talk)
         self.mic = self._combo([("", "Типовий мікрофон Windows")] + [(n, n) for n in engine.input_devices()], s["mic"], lambda v: self.a.update(mic=v))
         self.mic_msg = label("", "bad", True); self.mic_msg.hide()
         self._section("Мікрофон", "tide", self.mic, self.mic_msg, row(button("Дозволи мікрофона у Windows", lambda: self._open("ms-settings:privacy-microphone")), None))
@@ -448,18 +639,21 @@ class MainWindow(QMainWindow):
     model_prog = Signal(str, object, object)
     model_done = Signal(object)
     model_ready = Signal(str)
+    ai_prog = Signal(str, object, object)
+    ai_done = Signal(object, str, str)
 
     def __init__(self, assistant, icon, quit_fn):
         super().__init__()
         self.a, self.quit, self.loading = assistant, quit_fn, False
         self.offered, self.on_update = "", lambda version: None
+        self.ai_loading, self.ai_cancel = False, threading.Event()
         self.setWindowTitle("Jarvis"); self.setWindowIcon(icon); self.resize(1240, 780); self.setMinimumSize(980, 640)
-        self.home, self.commands, self.settings, self.updates = Home(self), Commands(self), SettingsPage(self), UpdatesPage(self)
+        self.home, self.commands, self.memory, self.settings, self.updates = Home(self), Commands(self), MemoryPage(self), SettingsPage(self), UpdatesPage(self)
         self.stack = QStackedWidget()
         side = QWidget(); side.setFixedWidth(248); sl = QVBoxLayout(side); sl.setContentsMargins(18, 18, 8, 18); sl.setSpacing(2)
         sl.addWidget(label("JARVIS", "word")); v = label(f"Версія {self.a.version}", "muted"); sl.addWidget(v); sl.addSpacing(18)
         self.nav = QButtonGroup(self)
-        for i, (t, p) in enumerate((("Пульт", self.home), ("Команди", self.commands), ("Налаштування", self.settings), ("Оновлення", self.updates))):
+        for i, (t, p) in enumerate((("Пульт", self.home), ("Команди", self.commands), ("Пам'ять", self.memory), ("Налаштування", self.settings), ("Оновлення", self.updates))):
             b = button(t, lambda i=i: self.go(i), "nav"); b.setCheckable(True); b.setFocusPolicy(Qt.TabFocus); self.nav.addButton(b, i); sl.addWidget(b); self.stack.addWidget(p)
         sl.addStretch(1)
         self.clock, self.date = label("", "clock"), label("", "muted")
@@ -467,7 +661,7 @@ class MainWindow(QMainWindow):
         self.tick = QTimer(self, interval=1000, timeout=self._clock); self.tick.start(); self._clock()
         root = Deck(); rl = QHBoxLayout(root); rl.setContentsMargins(0, 0, 0, 0); rl.setSpacing(0); rl.addWidget(side); rl.addWidget(self.stack, 1)
         self.setCentralWidget(root); self.go(0); self.home.input.setFocus()
-        self.model_prog.connect(self._mprog); self.model_done.connect(self._mdone); self.model_ready.connect(self._mready); self.cancelled = threading.Event()
+        self.model_prog.connect(self._mprog); self.model_done.connect(self._mdone); self.model_ready.connect(self._mready); self.ai_prog.connect(self._aprog); self.ai_done.connect(self._adone); self.cancelled = threading.Event()
 
     def go(self, i):
         self.nav.button(i).setChecked(True); self.stack.setCurrentIndex(i)
@@ -489,14 +683,54 @@ class MainWindow(QMainWindow):
         if v["version"] == self.offered:
             return
         self.offered = v["version"]
-        self.nav.button(3).setText("Оновлення  •")
+        self.nav.button(4).setText("Оновлення  •")
         self.home.upd_text.setText(f"Вийшла версія {v['version']}. Твої налаштування й команди збережуться.")
         notes = v["notes"].strip().replace("\r", ""); notes = notes if len(notes) < 400 else notes[:397] + "…"
         self.home.upd_notes.setText(notes); self.home.upd_notes.setVisible(bool(notes)); self.home.upd.show()
         self.on_update(v["version"])
 
     def start_update(self):
-        self.home.upd.hide(); self.go(3); self.updates.check()
+        self.home.upd.hide(); self.go(4); self.updates.check()
+
+    # ----- розмова -----
+    def show_talk(self):
+        self.go(3); self.settings.ensureWidgetVisible(self.settings.talk, 0, 40)
+
+    def download_ai(self):
+        if self.ai_loading:
+            return
+        self.ai_loading = True; self.ai_cancel.clear(); self._aprog("engine", 0, 1); self.settings.talk.sync(); self.home.offer()
+        want, last = self.a.settings["ai_size"], [None]
+
+        def prog(stage, d, t):
+            now = (stage, int(d / t * 1000) if t else 0)
+            if now != last[0]:
+                last[0] = now; self.ai_prog.emit(stage, d, t)
+
+        def go():
+            try:
+                self.a.mind.restart()
+                size = localai.install(want, prog, self.ai_cancel.is_set)
+                dev = localai.fastest(size, prog) if self.a.settings["ai_device"] == "auto" else self.a.settings["ai_device"]
+                self.ai_done.emit(None, size, dev)
+            except models.Cancelled:
+                self.ai_done.emit("Зупинено. Продовжу з того самого місця.", "", "")
+            except Exception as e:
+                log.exception("ai"); self.ai_done.emit(f"Не вийшло завантажити: {e}. Перевір інтернет і спробуй ще раз.", "", "")
+        threading.Thread(target=go, daemon=True, name="ai-model").start()
+
+    def _aprog(self, stage, d, t):
+        self.settings.talk.progress(stage, d, t); self.home.ai_text.setText(self.settings.talk.status.text() + " Вікно можна згорнути."); self.home.ai_bar.setValue(self.settings.talk.bar.value())
+
+    def _adone(self, err, size, dev):
+        self.ai_loading = False
+        if not err:
+            self.a.update(ai="local", ai_size=size, ai_device=dev, ai_offer=False)
+            self.home.whisper("Тепер можеш питати мене про що завгодно. Перед першою відповіддю подумаю трохи довше.")
+            QTimer.singleShot(1500, self.a.mind.wake)
+        self.settings.talk.sync(); self.home.offer()
+        if err:
+            self.settings.talk.status.setText(err); self.home.whisper(err)
 
     # ----- моделі -----
     def download_model(self):
