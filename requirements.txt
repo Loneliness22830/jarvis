@@ -1,0 +1,9 @@
+PySide6_Essentials==6.12.1
+shiboken6==6.12.1
+sherpa-onnx==2.0.4
+sherpa-onnx-core==2.0.4
+numpy==1.26.4          # 2.x не запускається у Wine, де перевіряється збірка
+rapidfuzz==4.0.1
+sounddevice==0.5.6
+cffi==2.1.1
+pycparser==3.12
