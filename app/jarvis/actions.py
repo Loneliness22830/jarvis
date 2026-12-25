@@ -1,5 +1,5 @@
 """Дії, з яких складаються команди. Кожна описана так, щоб редактор команд сам намалював для неї поля."""
-import datetime as dt, logging, os, random, re, subprocess, time, urllib.parse
+import datetime as dt, logging, os, random, re, shutil, subprocess, sys, time, urllib.parse
 from . import paths, services, uktext as uk, winapi
 
 log = logging.getLogger("jarvis.actions")
@@ -34,10 +34,12 @@ def fill(template, values, how=None):
             v = date_text(dt.date.today())
         elif key == "день":
             v = uk.WEEKDAYS[dt.date.today().weekday()]
+        elif key == "рік":
+            v = str(dt.date.today().year)
         else:
             return "" if how else m[0]
-        if how == "url":
-            return urllib.parse.quote_plus(v)
+        if how == "url":                         # у шляху адреси «+» це просто плюс, а не пробіл
+            return urllib.parse.quote_plus(v) if "?" in m.string[:m.start()] or "#" in m.string[:m.start()] else urllib.parse.quote(v, safe="")
         if how == "shell":                       # сказане голосом не повинно стати частиною команди
             return re.sub(r"[^\w .,-]", "", v)
         return v
@@ -340,6 +342,198 @@ def _rclear(ctx, p):
     return "Скасовано." if ctx.scheduler.clear(p.get("kind") or None) else "Нічого скасовувати."
 
 
+@action("alarm", "Поставити будильник", F("when", "Час", placeholder="{час}"), hint="Розуміє «сьому ранку» і «6:30».")
+def _alarm(ctx, p):
+    clock, _ = uk.parse_clock("на " + p["when"])
+    if not clock:
+        raise Fail("Скажи час, наприклад: на сьому ранку")
+    now = dt.datetime.now()
+    at = now.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
+    if at <= now:
+        at += dt.timedelta(days=1)
+    ctx.scheduler.add(at.timestamp(), f"будильник, {at:%H:%M}")
+    return f"Будильник {'на завтра, ' if at.date() != now.date() else ''}на {at:%H:%M}. Комп'ютер має бути ввімкнений."
+
+
+@action("timer_left", "Скільки лишилося на таймері")
+def _timer_left(ctx, p):
+    t = ctx.scheduler.pending("timer")
+    return f"Лишилося {uk.duration_words(max(1, t[0]['at'] - time.time()))}." if t else "Таймер не запущено."
+
+
+_watch = {"at": None}
+
+
+@action("stopwatch", "Секундомір", F("do", "Дія", "choice", [("start", "Запустити"), ("read", "Сказати час"), ("stop", "Зупинити")]))
+def _stopwatch(ctx, p):
+    do = p.get("do") or "start"
+    if do == "start":
+        _watch["at"] = time.time()
+        return "Секундомір запущено."
+    if not _watch["at"]:
+        return "Секундомір не запущено."
+    text = uk.duration_words(max(1, time.time() - _watch["at"])) + "."
+    if do == "stop":
+        _watch["at"] = None
+    return "Минуло " + text
+
+
+@action("days_until", "Скільки днів до дати", F("day", "Дата", placeholder="нового року або {дата}"))
+def _days_until(ctx, p):
+    today = dt.date.today()
+    d = uk.parse_day(p["day"], today)
+    if not d:
+        raise Fail("Не зрозумів дату. Скажи, наприклад: до двадцять п'ятого грудня")
+    n = (d - today).days
+    return "Це сьогодні." if n == 0 else "Це завтра." if n == 1 else f"{uk.count(n, 'день', 'дні', 'днів')}, {date_text(d)}, {uk.WEEKDAYS[d.weekday()]}.".capitalize()
+
+
+@action("my_day", "Огляд дня", hint="Час, погода і заплановане на сьогодні.")
+def _my_day(ctx, p):
+    now = dt.datetime.now()
+    out = [f"Зараз {now:%H:%M}, {uk.WEEKDAYS[now.weekday()]}, {date_text(now)}."]
+    try:
+        out.append(services.weather(ctx.settings["city"]))
+    except (OSError, ValueError, KeyError, LookupError) as e:
+        log.warning("my day: %r", e)
+    today = [i for i in ctx.scheduler.pending("reminder") if dt.datetime.fromtimestamp(i["at"]).date() == now.date()]
+    out.append("На сьогодні: " + "; ".join(f"{dt.datetime.fromtimestamp(i['at']):%H:%M} {i['text']}" for i in today[:5]) + "." if today else "Нагадувань на сьогодні немає.")
+    return " ".join(out)
+
+
+def list_file(name):
+    return paths.documents() / "Jarvis" / (re.sub(r"[^\w -]", "", name).strip().capitalize()[:60] + ".txt")
+
+
+@action("list_add", "Додати до списку", F("list", "Список", default="Покупки"), F("text", "Що", placeholder="{текст}"), hint="Кілька речей через «і» стануть окремими рядками.")
+def _list_add(ctx, p):
+    f = list_file(p["list"])
+    f.parent.mkdir(parents=True, exist_ok=True)
+    items = [x.strip() for x in re.split(r"\s+(?:і|й|та)\s+|,", p["text"]) if x.strip()]
+    if not items:
+        raise Fail("Не почув, що додати")
+    with open(f, "a", encoding="utf-8-sig" if not f.exists() else "utf-8") as h:
+        h.writelines(x[:1].upper() + x[1:] + "\n" for x in items)
+    return "Додав: " + ", ".join(items) + "."
+
+
+@action("list_read", "Прочитати список", F("list", "Список", default="Покупки"))
+def _list_read(ctx, p):
+    f = list_file(p["list"])
+    items = [x.strip() for x in f.read_text(encoding="utf-8-sig").splitlines() if x.strip()] if f.exists() else []
+    return f"{p['list'].capitalize()}: {', '.join(x.lower() for x in items[:30])}." if items else "Список порожній."
+
+
+@action("list_clear", "Очистити список", F("list", "Список", default="Покупки"))
+def _list_clear(ctx, p):
+    list_file(p["list"]).unlink(missing_ok=True)
+
+
+@action("note_undo", "Видалити останню нотатку")
+def _note_undo(ctx, p):
+    f = notes_file()
+    lines = f.read_text(encoding="utf-8-sig").splitlines() if f.exists() else []
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        raise Fail("Нотаток ще немає")
+    gone = re.sub(r"^\S+ \S+\s+", "", lines.pop())
+    f.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8-sig")
+    return f"Видалив: {gone.rstrip('.')}."
+
+
+@action("choose", "Обрати за мене", F("options", "Варіанти", placeholder="{варіанти}"), hint="Варіанти розділяються словами «чи», «або», «і».")
+def _choose(ctx, p):
+    o = [x.strip() for x in re.split(r"\s+(?:чи|або|і|й|та)\s+|,", p["options"]) if x.strip()]
+    if len(o) < 2:
+        raise Fail("Назви хоча б два варіанти, наприклад: чай чи кава")
+    return random.choice(["Я б обрав: {}.", "Нехай буде {}.", "Голосую за {}."]).format(random.choice(o))
+
+
+# ---------- відомості та файли ----------
+
+@action("sun", "Сказати, коли схід і захід сонця", F("city", "Місто", placeholder="порожньо = місто з налаштувань"))
+def _sun(ctx, p):
+    return _net(services.sun, p.get("city") or ctx.settings["city"])
+
+
+@action("city_time", "Сказати час в іншому місті", F("city", "Місто", placeholder="{місто}"))
+def _city_time(ctx, p):
+    return _net(services.city_time, p["city"])
+
+
+@action("crypto", "Сказати курс криптовалюти", F("name", "Валюта", placeholder="біткоїн", default="біткоїн"))
+def _crypto(ctx, p):
+    return _net(services.crypto, p["name"])
+
+
+@action("online", "Перевірити інтернет")
+def _online(ctx, p):
+    return "Інтернет працює." if services.online() else "Схоже, інтернету немає."
+
+
+@action("disk", "Сказати, скільки місця на диску")
+def _disk(ctx, p):
+    d = shutil.disk_usage(os.environ.get("SystemDrive", "/") + os.sep)
+    return f"На системному диску вільно {d.free // 2 ** 30} гігабайт із {d.total // 2 ** 30}."
+
+
+@action("cpu", "Сказати завантаження процесора")
+def _cpu(ctx, p):
+    winapi.cpu(); time.sleep(.6)
+    return f"Процесор завантажено на {winapi.cpu()}%."
+
+
+@action("uptime", "Сказати, як довго працює комп'ютер")
+def _uptime(ctx, p):
+    s = winapi.uptime()
+    days = s // 86400
+    return "Комп'ютер працює " + (uk.count(days, "день", "дні", "днів") + " " if days else "") + uk.duration_words(s % 86400 // 60 * 60 or 60) + "."
+
+
+@action("winver", "Сказати версію Windows")
+def _winver(ctx, p):
+    winapi._need()
+    v = sys.getwindowsversion()
+    return f"Windows {11 if v.build >= 22000 else 10}, збірка {v.build}."
+
+
+@action("theme", "Змінити тему Windows", F("do", "Тема", "choice", [("dark", "Темна"), ("light", "Світла")]))
+def _theme(ctx, p):
+    winapi.theme(p.get("do") != "light")
+
+
+@action("folder_new", "Створити папку на робочому столі", F("name", "Назва", placeholder="{назва}"))
+def _folder(ctx, p):
+    name = re.sub(r"[^\w .,()-]", "", p["name"]).strip(" .")[:80]
+    if not name:
+        raise Fail("Не почув назви папки")
+    f = paths.desktop() / (name[:1].upper() + name[1:])
+    if f.exists():
+        raise Fail("Така папка вже є")
+    f.mkdir(parents=True)
+    return f"Створив папку «{f.name}» на робочому столі."
+
+
+@action("open_last", "Відкрити найновіший файл", F("where", "Звідки", "choice", [("downloads", "Завантаження"), ("shots", "Знімки екрана Jarvis")]),
+        hint="Програми й скрипти із завантажень не запускає, а показує у Провіднику.")
+def _open_last(ctx, p):
+    folder = paths.pictures() / "Jarvis" if p.get("where") == "shots" else paths.downloads()
+    files = [f for f in folder.glob("*") if f.is_file() and not f.name.startswith(".") and f.suffix.lower() not in (".ini", ".crdownload", ".part", ".tmp")] if folder.exists() else []
+    if not files:
+        raise Fail("Там немає файлів")
+    f = max(files, key=lambda x: x.stat().st_mtime)
+    if f.suffix.lower() in SAFE_OPEN:
+        winapi.shell_open(str(f))
+        return f"Відкриваю {f.stem}."
+    winapi.shell_open("explorer.exe", f'/select,"{f}"')
+    return f"Показую {f.name} у папці."
+
+
+SAFE_OPEN = {".pdf", ".txt", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".mp3", ".wav", ".flac", ".m4a", ".mp4", ".mkv", ".avi", ".mov", ".webm",
+             ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".rtf", ".csv", ".epub", ".fb2", ".djvu", ".zip", ".rar", ".7z"}
+
+
 def notes_file():
     return paths.documents() / "Jarvis" / "Нотатки.txt"
 
@@ -379,7 +573,7 @@ def _jarvis(ctx, p):
 
 def run_command(ctx, cmd, slots):
     """Виконує всі дії команди по черзі. -> (текст для екрана, текст для голосу)"""
-    ctx.vars = {"звертання": ctx.settings["address"], **slots}
+    ctx.vars = {"звертання": ctx.settings["address"], "моє місто": ctx.settings["city"], **slots}
     said = []
     for a in cmd.get("actions", []):
         spec = REGISTRY.get(a.get("type"))

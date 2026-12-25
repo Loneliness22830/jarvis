@@ -68,6 +68,40 @@ def weather(city, day=0):
     return f"{name}: зараз {t}°{f}, {WMO.get(c['weather_code'], 'без уточнень')}. Сьогодні від {lo}° до {hi}°.{tail}"
 
 
+def _place(city):
+    p = _geo(city_name(city))
+    q = urllib.parse.urlencode({"latitude": p["latitude"], "longitude": p["longitude"], "timezone": "auto", "forecast_days": 1, "daily": "sunrise,sunset"})
+    return p.get("name", city), get_json("https://api.open-meteo.com/v1/forecast?" + q)
+
+
+def sun(city):
+    name, d = _place(city)
+    up, down = d["daily"]["sunrise"][0][11:16], d["daily"]["sunset"][0][11:16]
+    return f"{name}: схід сонця о {up}, захід о {down}."
+
+
+def city_time(city):
+    import datetime as dt
+    name, d = _place(city)
+    now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=int(d["utc_offset_seconds"]))
+    return f"{name}: зараз {now:%H:%M}."
+
+
+def crypto(text):
+    coins = {"біткоїн": ("bitcoin", "Біткоїн"), "біток": ("bitcoin", "Біткоїн"), "ефір": ("ethereum", "Ефіріум"), "солан": ("solana", "Солана")}
+    coin, name = next((v for k, v in coins.items() if k in clean(text)), ("bitcoin", "Біткоїн"))
+    usd = get_json(f"https://api.coingecko.com/api/v3/simple/price?ids={coin}&vs_currencies=usd")[coin]["usd"]
+    return f"{name}: {round(usd) if usd > 100 else round(usd, 2)} доларів."
+
+
+def online():
+    try:
+        get_json("https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?valcode=USD&json", 5)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 CURRENCY = {"USD": ("долар", "Долар"), "EUR": ("євро", "Євро"), "PLN": ("злот", "Злотий"), "GBP": ("фунт", "Фунт"), "CHF": ("франк", "Франк"),
             "CZK": ("крон", "Чеська крона"), "CAD": ("канадськ", "Канадський долар"), "JPY": ("єн", "Єна"), "TRY": ("лір", "Турецька ліра")}
 
@@ -81,6 +115,10 @@ def currency(text):
     if not rows:
         raise LookupError("Нацбанк не повернув курс")
     r = rows[0]
+    m = re.search(r"\d+(?:\.\d+)?", words_to_digits(t))
+    if m and float(m[0]) != 1:
+        total = round(float(m[0]) * float(r["rate"]), 2)
+        return f"{m[0]} {code} за курсом НБУ це {int(total) if total == int(total) else total} грн."
     return f"{CURRENCY[code][1]} за курсом НБУ: {round(float(r['rate']), 2)} грн."
 
 

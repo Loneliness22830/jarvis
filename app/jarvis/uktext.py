@@ -214,6 +214,41 @@ def parse_clock(text):
     return (hour, minute), re.sub(r"\s+", " ", (t[:span[0]] + " " + rest)).strip()
 
 
+_DAYS = {}
+for _i, _w in enumerate(ORD_DAY):
+    if _w:
+        for _f in (_w, _w[:-1] + ("ього" if _w.endswith("третє") else "ого")):
+            _DAYS[_f] = _i
+_HOLIDAYS = {"нового року": (1, 1), "новий рік": (1, 1), "різдва": (25, 12), "різдво": (25, 12), "миколая": (6, 12), "дня незалежності": (24, 8),
+             "дня закоханих": (14, 2), "дня валентина": (14, 2), "восьмого березня": (8, 3), "літа": (1, 6), "осені": (1, 9), "зими": (1, 12), "весни": (1, 3),
+             "школи": (1, 9), "гелловіну": (31, 10), "хеловіну": (31, 10)}
+
+
+def parse_day(text, today):
+    """'двадцять п'ятого грудня' або 'нового року' -> найближча така дата, або None"""
+    import datetime as dt
+    t = clean(text)
+    hit = next(((d, m) for k, (d, m) in _HOLIDAYS.items() if re.search(rf"\b{k}\b", t)), None)
+    if not hit:
+        m = re.search(r"\b(" + "|".join(MONTHS[1:]) + r")\b", t)
+        if not m:
+            return None
+        before = t[:m.start()].strip()
+        num = re.search(r"(\d{1,2})(?:-?(?:го|те|е))?$", before)
+        day = int(num[1]) if num else next((_DAYS[k] for k in sorted(_DAYS, key=len, reverse=True) if before.endswith(k)), None)
+        if not day:
+            return None
+        hit = (day, MONTHS.index(m[1]))
+    for year in (today.year, today.year + 1, today.year + 2, today.year + 3, today.year + 4):
+        try:
+            d = dt.date(year, hit[1], hit[0])
+        except ValueError:                       # 29 лютого
+            continue
+        if d >= today:
+            return d
+    return None
+
+
 # ---------- підготовка тексту для голосу ----------
 
 LAT = [("sch", "щ"), ("sh", "ш"), ("ch", "ч"), ("zh", "ж"), ("kh", "х"), ("ph", "ф"), ("th", "т"), ("ee", "і"),

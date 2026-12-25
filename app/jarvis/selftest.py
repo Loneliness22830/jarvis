@@ -57,7 +57,11 @@ def run(report):
         if not winapi.WINDOWS:
             return "не Windows"
         h = winapi.Hotkey(lambda: None); err = h.set("ctrl+alt+shift+f11"); h.clear()
-        return f"вікон {len(winapi.windows())}, пам'ять {winapi.memory()}, батарея {winapi.battery()}, клавіша {err or 'ok'}"
+        import sys as _s
+        from . import paths as _p
+        winapi.cpu()
+        extra = f"Windows {_s.getwindowsversion().build}, увімкнено {winapi.uptime() // 60} хв, процесор {winapi.cpu()}%, стіл {_p.desktop()}, завантаження {_p.downloads()}"
+        return f"{extra}, вікон {len(winapi.windows())}, пам'ять {winapi.memory()}, батарея {winapi.battery()}, клавіша {err or 'ok'}"
 
     def window():
         from PySide6.QtWidgets import QApplication

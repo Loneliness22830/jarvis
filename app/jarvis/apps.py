@@ -12,7 +12,8 @@ SYSTEM = {
     "панель керування": "control.exe", "диспетчер завдань": "taskmgr.exe", "командний рядок": "cmd.exe",
     "павершел": "powershell.exe", "термінал": "wt.exe", "пейнт": "mspaint.exe", "ножиці": "ms-screenclip:",
     "камера": "microsoft.windows.camera:", "камеру": "microsoft.windows.camera:", "магазин": "ms-windows-store:",
-    "годинник": "ms-clock:", "браузер": "https://www.google.com", "інтернет": "https://www.google.com",
+    "годинник": "ms-clock:", "екранна клавіатура": "osk.exe", "екранну клавіатуру": "osk.exe", "диспетчер пристроїв": "devmgmt.msc",
+    "керування дисками": "diskmgmt.msc", "таблиця символів": "charmap.exe", "монітор ресурсів": "resmon.exe", "браузер": "https://www.google.com", "інтернет": "https://www.google.com",
 }
 ALIASES = {
     "хром": "google chrome", "гугл хром": "google chrome", "файрфокс": "firefox", "мозіла": "firefox", "едж": "microsoft edge",
